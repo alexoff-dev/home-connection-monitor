@@ -465,7 +465,7 @@ class Monitor:
             name = names[i % len(names)]
             i += 1
             ts = time.time()
-            servers = [(s, "system") for s in (self.net.get("dns_servers") or [])[:2]]
+            servers = [(s, "system") for s in (self.net.get("dns_servers") or [])[:3]]
             if PUBLIC_DNS not in [s for s, _ in servers]:
                 servers.append((PUBLIC_DNS, "public"))
             futs = [(s, role, self.pool.submit(self.backend.dns, s, name)) for s, role in servers]
