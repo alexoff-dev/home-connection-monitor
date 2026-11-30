@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Connection">
+<meta name="theme-color" content="#3b6fd2">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/static/icon.svg">
+<link rel="icon" href="/static/icon.svg">
+<title>Connection Monitor</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="top"><div class="bar">
+  <div class="brand"><span class="dot" id="dot"></span><span>Connection Monitor</span><span class="muted small" id="device"></span></div>
+  <nav class="tabs" id="tabs">
+    <button data-tab="live" class="active">Live</button>
+    <button data-tab="sessions">Reports</button>
+    <button data-tab="tools">Tools</button>
+    <button data-tab="settings">Settings</button>
+  </nav>
+</div></header>
+
+<div class="wrap">
+  <!-- LIVE -->
+  <section id="tab-live">
+    <div class="card">
+      <div class="controls" id="ctl-idle">
+        <input type="text" id="sname" placeholder="Session name, e.g. Living room laptop evening" maxlength="120">
+        <button class="btn primary" id="btn-start">Start monitoring</button>
+      </div>
+      <div class="controls hidden" id="ctl-run">
+        <div style="flex:1 1 220px"><b id="run-name"></b><div class="muted small" id="run-time"></div></div>
+        <button class="btn" id="btn-speed2">Speed test</button>
+        <button class="btn danger" id="btn-stop">Stop and see report</button>
+      </div>
+    </div>
+
+    <div class="banner idle" id="banner"><h1 id="b-head">Not monitoring</h1><div id="b-detail">Press Start to begin a session.</div><div class="todo hidden" id="b-todo"></div></div>
+
+    <div class="card" id="chain-card"><h2>Your connection, link by link</h2><div class="chain" id="chain"></div>
+      <p class="muted small" style="margin:8px 0 0">Every second the tool checks each link. When something breaks, the first red link is where the problem is.</p></div>
+
+    <div class="grid k" id="kpis" style="margin-bottom:14px"></div>
+
+    <div class="card"><h2>Ping, last 15 minutes</h2><canvas class="chart" id="c-live"></canvas><div id="c-live-legend"></div></div>
+
+    <div class="grid two">
+      <div class="card"><h2>Incidents this session</h2><ul class="events" id="events"><li class="muted" style="display:block">Nothing yet.</li></ul></div>
+      <div class="card"><h2>Session so far</h2><dl class="kv" id="totals"></dl>
+        <h3 style="margin-top:14px">Network</h3><dl class="kv" id="netinfo" style="margin-top:6px"></dl></div>
+    </div>
+  </section>
+
+  <!-- SESSIONS / REPORTS -->
+  <section id="tab-sessions" class="hidden">
+    <div class="card" id="sess-list-card"><h2>Sessions</h2>
+      <table class="list" id="sess-table"></table>
+      <p class="muted small">Tap a session to open its report.</p></div>
+    <div id="report-wrap" class="hidden">
+      <div class="controls noprint" style="margin-bottom:12px"><button class="btn small" id="btn-back">← All sessions</button>
+        <button class="btn small" id="btn-rename">Rename</button><button class="btn small" id="btn-delete">Delete</button>
+        <button class="btn small hidden" id="btn-refresh">Refresh</button></div>
+      <div id="report" class="report"></div>
+    </div>
+  </section>
+
+  <!-- TOOLS -->
+  <section id="tab-tools" class="hidden">
+    <div class="card"><h2>Speed test</h2>
+      <p class="muted">Measures download and upload speed against Cloudflare, and how much the ping rises while the line is busy (bufferbloat). Uses about 100–500 MB of data on a fast line.</p>
+      <div class="grid k" style="margin:12px 0">
+        <div class="kpi"><div class="name">Download</div><div class="speedbig" id="sp-down">–</div><div class="help">Mbps</div></div>
+        <div class="kpi"><div class="name">Upload</div><div class="speedbig" id="sp-up">–</div><div class="help">Mbps</div></div>
+        <div class="kpi"><div class="name">Ping idle → busy</div><div class="value" id="sp-ping">–</div><div class="help">ms</div></div>
+        <div class="kpi"><div class="name">Bufferbloat</div><div class="speedbig" id="sp-grade">–</div><div class="help" id="sp-grade-help">grade A+ to F</div></div>
+      </div>
+      <div class="controls"><button class="btn primary" id="btn-speed">Run speed test</button><span class="muted" id="sp-status"></span></div>
+      <p class="muted small" id="sp-explain"></p>
+    </div>
+
+    <div class="card"><h2>Wi-Fi diagnostics</h2>
+      <div id="wifi-none" class="muted">Start monitoring to see live Wi-Fi details. If this device is on a cable, there is no Wi-Fi to diagnose.</div>
+      <div id="wifi-box" class="hidden">
+        <div class="grid two">
+          <div>
+            <div style="display:flex;justify-content:space-between;align-items:baseline"><b id="w-words">–</b><span class="num" id="w-rssi"></span></div>
+            <div class="signal" style="margin:6px 0 14px"><div id="w-bar" style="width:0"></div></div>
+            <dl class="kv" id="w-kv"></dl>
+          </div>
+          <div><canvas class="chart" id="c-wifi" style="height:170px"></canvas><div class="legend"><span><i style="background:var(--s1)"></i>Signal (dBm)</span><span>Above −60 great · −60 to −70 OK · below −70 weak</span></div></div>
+        </div>
+        <div id="w-advice" style="margin-top:12px"></div>
+        <details style="margin-top:10px"><summary><b>Walk test: find dead spots</b></summary>
+          <p>Carry this laptop or phone-connected device slowly around your home while watching the signal. Above −60 dBm is great, −60 to −70 is OK, below −70 will cause slow speeds and drops. Note the rooms where it falls: that is where a mesh point or a better router position helps most.</p></details>
+        <details><summary><b>What the numbers mean</b></summary>
+          <ul><li><b>Signal (RSSI)</b>: strength of the router's radio at this device, in dBm. Closer to 0 is stronger.</li>
+          <li><b>Noise / SNR</b>: background radio noise; the gap between signal and noise (SNR) should be above 25 dB.</li>
+          <li><b>Link speed</b>: the speed the radio negotiated. Your real internet speed is always lower.</li>
+          <li><b>Band</b>: 2.4 GHz reaches further but is slower and crowded; 5 and 6 GHz are faster at shorter range.</li>
+          <li><b>Access point (BSSID)</b>: which router or mesh unit you are connected to. If it keeps changing, your device is roaming.</li></ul></details>
+      </div>
+    </div>
+
+    <div class="card"><h2>Quick checks</h2><dl class="kv" id="quick"></dl></div>
+  </section>
+
+  <!-- SETTINGS -->
+  <section id="tab-settings" class="hidden">
+    <div class="card"><h2>Settings</h2>
+      <label>Automatic speed test every (minutes, empty = off)<br><input type="number" id="set-speed" min="10" step="5" placeholder="off"></label>
+      <p class="muted small">Runs only while a session is active. Every 60 minutes is a good choice for 24/7 monitoring on the Raspberry Pi.</p>
+      <label>Your plan's download speed (Mbps)<br><input type="number" id="set-down" min="1" placeholder="e.g. 500"></label>
+      <label style="display:block;margin-top:10px">Your plan's upload speed (Mbps)<br><input type="number" id="set-up" min="1" placeholder="e.g. 100"></label>
+      <div class="controls" style="margin-top:12px"><button class="btn primary" id="btn-save">Save</button><span class="muted" id="set-status"></span></div>
+    </div>
+    <div class="card"><h2>Open this on your phone</h2><p id="phone-tip" class="muted"></p></div>
+  </section>
+</div>
+
+<script src="/static/report.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,18 @@
+# systemd service for Raspberry Pi / Linux: starts the monitor at boot and keeps a session running 24/7.
+# Installed by deploy/install-pi.sh. Edit User= and paths if you installed somewhere else.
+[Unit]
+Description=Home Connection Monitor
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=__USER__
+WorkingDirectory=__DIR__
+ExecStart=/usr/bin/python3 -m netmon --start "Raspberry Pi 24/7"
+Restart=always
+RestartSec=5
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target
