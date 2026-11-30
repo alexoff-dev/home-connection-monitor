@@ -62,7 +62,8 @@ def main(argv=None):
                     help="require this access token in the dashboard link (?token=...)")
     ap.add_argument("--start", metavar="NAME", nargs="?", const="", help="start a session right away")
     ap.add_argument("--duration", type=parse_duration, help="with --start: stop automatically after e.g. 30m, 2h")
-    ap.add_argument("--demo", action="store_true", help="simulated network with scripted problems (for trying it out)")
+    ap.add_argument("--demo", nargs="?", const="wifi", choices=["wifi", "ethernet"],
+                    help="simulated network with scripted problems, as a Wi-Fi (default) or Ethernet device")
     ap.add_argument("--no-isp-lookup", action="store_true", help="don't look up your provider's name online")
     ap.add_argument("--report", type=int, metavar="ID", help="print the report of a session and exit")
     ap.add_argument("--list", action="store_true", help="list sessions and exit")
@@ -83,10 +84,10 @@ def main(argv=None):
 
     if a.demo:
         from .simulate import SimBackend
-        backend = SimBackend()
+        backend = SimBackend(a.demo)
     else:
         backend = RealBackend(lookup_isp=not a.no_isp_lookup)
-    mon = Monitor(store, backend)
+    mon = Monitor(store, backend, device_name=("demo-pi" if a.demo == "ethernet" else "demo-laptop") if a.demo else None)
 
     try:
         httpd = serve(mon, store, a.host, a.port, a.token)

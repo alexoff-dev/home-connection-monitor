@@ -19,6 +19,7 @@
   <nav class="tabs" id="tabs">
     <button data-tab="live" class="active">Live</button>
     <button data-tab="sessions">Reports</button>
+    <button data-tab="compare">Compare</button>
     <button data-tab="tools">Tools</button>
     <button data-tab="settings">Settings</button>
   </nav>
@@ -41,17 +42,27 @@
 
     <div class="banner idle" id="banner"><h1 id="b-head">Not monitoring</h1><div id="b-detail">Press Start to begin a session.</div><div class="todo hidden" id="b-todo"></div></div>
 
-    <div class="card" id="chain-card"><h2>Your connection, link by link</h2><div class="chain" id="chain"></div>
-      <p class="muted small" style="margin:8px 0 0">Every second the tool checks each link. When something breaks, the first red link is where the problem is.</p></div>
-
     <div class="grid k" id="kpis" style="margin-bottom:14px"></div>
-
-    <div class="card"><h2>Ping, last 15 minutes</h2><canvas class="chart" id="c-live"></canvas><div id="c-live-legend"></div></div>
-
-    <div class="grid two">
-      <div class="card"><h2>Incidents this session</h2><ul class="events" id="events"><li class="muted" style="display:block">Nothing yet.</li></ul></div>
+    <div class="live-cols">
+      <div>
+    <div class="card" id="chain-card"><h2>Your connection, link by link <button type="button" class="ib" data-g="chain">i</button></h2><div class="chain" id="chain"></div>
+      <p class="muted small" style="margin:8px 0 0">Every second the tool checks each link. When something breaks, the first red link is where the problem is.</p></div>
+    <div class="card"><div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><h2 style="margin:0;flex:1">Ping <button type="button" class="ib" data-g="ping">i</button></h2>
+      <div class="seg" id="range"><button data-r="900" class="on">15 min</button><button data-r="3600">1 hour</button></div></div>
+      <canvas class="chart" id="c-live" style="margin-top:8px"></canvas><div id="c-live-legend"></div></div>
+    <div class="card" id="tl-card"><h2>Outages over time <button type="button" class="ib" data-g="outage">i</button></h2>
+      <p class="muted small" style="margin:-4px 0 8px">The whole session, one sliver per minute. Scroll sideways to go back in time; tap a moment for details.</p>
+      <div class="tl-scroll" id="tl-scroll"><canvas id="c-tl" height="74"></canvas></div>
+      <div class="legend"><span><i style="background:var(--ok)"></i>Online</span><span><i style="background:var(--warn)"></i>Slow / unstable</span><span><i style="background:var(--bad)"></i>Offline</span><span><i style="background:var(--idle)"></i>Not measured (asleep)</span></div>
+      <div class="muted small" id="tl-info" style="margin-top:6px;min-height:20px"></div></div>
+      </div>
+      <div>
+      <div class="card"><h2>Incidents <span class="pill" id="inc-count">0</span></h2>
+        <div class="seg" id="inc-filter" style="margin-bottom:6px"><button data-f="problems" class="on">Problems</button><button data-f="outage">Outages</button><button data-f="all">Everything</button></div>
+        <div class="scrollbox"><ul class="events" id="events"><li class="muted" style="display:block">Nothing yet.</li></ul></div></div>
       <div class="card"><h2>Session so far</h2><dl class="kv" id="totals"></dl>
         <h3 style="margin-top:14px">Network</h3><dl class="kv" id="netinfo" style="margin-top:6px"></dl></div>
+      </div>
     </div>
   </section>
 
@@ -68,21 +79,40 @@
     </div>
   </section>
 
+  <!-- COMPARE -->
+  <section id="tab-compare" class="hidden">
+    <div class="card"><h2>Compare two connections</h2>
+      <p class="muted">Record a session on two devices at the same time, for example the Raspberry Pi on a cable and your PC on Wi-Fi. Then compare them here: a drop seen only on Wi-Fi is a Wi-Fi problem, a drop seen on both is the router or your provider.</p>
+      <ol class="small muted" style="padding-left:18px">
+        <li>On the other device, open its report and tap <b>Download for comparison</b>. The file name says the device and the connection, e.g. <i>raspberrypi_Ethernet_2026-11-30_1850.netmon.json</i>.</li>
+        <li>Upload that file here. It appears in the lists below, marked as imported.</li>
+        <li>Pick the two sessions and press Compare.</li></ol>
+      <div class="controls" style="margin:10px 0 14px"><label class="btn" for="cmp-file">Upload a session file…</label>
+        <input type="file" id="cmp-file" accept=".json,.gz,application/json" multiple class="hidden"><span class="muted" id="cmp-upmsg"></span></div>
+      <div class="grid two">
+        <label>First session (e.g. Wi-Fi)<select id="cmp-a"></select></label>
+        <label>Second session (e.g. Ethernet)<select id="cmp-b"></select></label>
+      </div>
+      <div class="controls" style="margin-top:12px"><button class="btn primary" id="btn-compare">Compare</button><span class="muted" id="cmp-msg"></span></div>
+    </div>
+    <div id="compare" class="report"></div>
+  </section>
+
   <!-- TOOLS -->
   <section id="tab-tools" class="hidden">
-    <div class="card"><h2>Speed test</h2>
+    <div class="card"><h2>Speed test <button type="button" class="ib" data-g="download">i</button></h2>
       <p class="muted">Measures download and upload speed against Cloudflare, and how much the ping rises while the line is busy (bufferbloat). Uses about 100–500 MB of data on a fast line.</p>
       <div class="grid k" style="margin:12px 0">
-        <div class="kpi"><div class="name">Download</div><div class="speedbig" id="sp-down">–</div><div class="help">Mbps</div></div>
-        <div class="kpi"><div class="name">Upload</div><div class="speedbig" id="sp-up">–</div><div class="help">Mbps</div></div>
-        <div class="kpi"><div class="name">Ping idle → busy</div><div class="value" id="sp-ping">–</div><div class="help">ms</div></div>
-        <div class="kpi"><div class="name">Bufferbloat</div><div class="speedbig" id="sp-grade">–</div><div class="help" id="sp-grade-help">grade A+ to F</div></div>
+        <div class="kpi"><div class="name">Download<button type="button" class="ib" data-g="download">i</button></div><div class="speedbig" id="sp-down">–</div><div class="help">Mbps</div></div>
+        <div class="kpi"><div class="name">Upload<button type="button" class="ib" data-g="upload">i</button></div><div class="speedbig" id="sp-up">–</div><div class="help">Mbps</div></div>
+        <div class="kpi"><div class="name">Ping idle → busy<button type="button" class="ib" data-g="bufferbloat">i</button></div><div class="value" id="sp-ping">–</div><div class="help">ms</div></div>
+        <div class="kpi"><div class="name">Bufferbloat<button type="button" class="ib" data-g="bufferbloat">i</button></div><div class="speedbig" id="sp-grade">–</div><div class="help" id="sp-grade-help">grade A+ to F</div></div>
       </div>
       <div class="controls"><button class="btn primary" id="btn-speed">Run speed test</button><span class="muted" id="sp-status"></span></div>
       <p class="muted small" id="sp-explain"></p>
     </div>
 
-    <div class="card"><h2>Wi-Fi diagnostics</h2>
+    <div class="card"><h2>Wi-Fi diagnostics <button type="button" class="ib" data-g="wifi_signal">i</button></h2>
       <div id="wifi-none" class="muted">Start monitoring to see live Wi-Fi details. If this device is on a cable, there is no Wi-Fi to diagnose.</div>
       <div id="wifi-box" class="hidden">
         <div class="grid two">

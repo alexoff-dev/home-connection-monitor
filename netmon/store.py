@@ -179,3 +179,54 @@ class Store:
             self.query("UPDATE events SET end=? WHERE session_id=? AND end IS NULL",
                        (last or s["started"], s["id"]))
         self.commit()
+
+    # ----------------------------------------------------------------- export / import
+    EXPORT_TABLES = {
+        "ticks": ["ts", "status", "has_ip", "gw", "modem", "isp", "i1", "i2", "i3"],
+        "dns": ["ts", "server", "role", "name", "ms", "result"],
+        "http": ["ts", "url", "ok", "dns_ms", "connect_ms", "tls_ms", "ttfb_ms", "total_ms", "error"],
+        "wifi": ["ts", "connected", "ssid", "bssid", "rssi", "noise", "quality", "channel", "band", "tx_rate",
+                 "rx_rate", "phy"],
+        "events": ["kind", "severity", "start", "end", "cause", "title", "detail"],
+        "speedtests": ["ts", "down_mbps", "up_mbps", "idle_ms", "down_loaded_ms", "up_loaded_ms", "bloat_ms",
+                       "grade", "detail"],
+    }
+
+    def export_session(self, sid):
+        """Everything about one session as a JSON-ready dict (compact: columns + rows)."""
+        s = self.session(sid)
+        if not s:
+            return None
+        out = {"format": "netmon-session", "version": 1, "exported": time.time(),
+               "session": {k: s[k] for k in ("name", "device", "started", "ended", "meta")}, "tables": {}}
+        for table, cols in self.EXPORT_TABLES.items():
+            order = "start" if table == "events" else "ts"
+            with self.lock:
+                rows = self.db.execute(f"SELECT {', '.join(cols)} FROM {table} WHERE session_id=? ORDER BY {order}",
+                                       (sid,)).fetchall()
+            out["tables"][table] = {"columns": cols, "rows": [list(r) for r in rows]}
+        return out
+
+    def import_session(self, data, source=None):
+        """Add a session exported from another device. Returns the new session id."""
+        if not isinstance(data, dict) or data.get("format") != "netmon-session":
+            raise ValueError("This is not a Connection Monitor session file.")
+        s = data["session"]
+        meta = dict(s.get("meta") or {})
+        meta["imported"] = {"at": time.time(), "file": source}
+        with self.lock:
+            cur = self.db.execute("INSERT INTO sessions(name, device, started, ended, meta) VALUES (?,?,?,?,?)",
+                                  (s.get("name"), s.get("device"), s.get("started"),
+                                   s.get("ended") or s.get("started"), json.dumps(meta)))
+            sid = cur.lastrowid
+            for table, cols in self.EXPORT_TABLES.items():
+                t = (data.get("tables") or {}).get(table)
+                if not t:
+                    continue
+                src_cols = t["columns"]
+                use = [c for c in cols if c in src_cols]
+                idx = [src_cols.index(c) for c in use]
+                sql = f"INSERT INTO {table}(session_id, {', '.join(use)}) VALUES (?{', ?' * len(use)})"
+                self.db.executemany(sql, ([sid] + [row[i] for i in idx] for row in t["rows"]))
+            self.commit()
+        return sid

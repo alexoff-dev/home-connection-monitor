@@ -1,5 +1,6 @@
 """Web dashboard and JSON API (standard library only)."""
 import csv
+import gzip
 import io
 import json
 import os
@@ -9,7 +10,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from . import VERSION, report
+from . import VERSION, compare, explain, report
 
 STATIC = os.path.join(os.path.dirname(__file__), "static")
 TYPES = {".html": "text/html; charset=utf-8", ".js": "application/javascript; charset=utf-8",
@@ -95,11 +96,27 @@ def make_handler(mon, store, token=None):
                     t = store.query("SELECT COUNT(*) AS n FROM events WHERE session_id=? AND kind='outage'",
                                     (r["id"],))
                     r["outages"] = t[0]["n"]
-                    r.pop("meta", None)
+                    meta = r.pop("meta", None) or {}
+                    net = meta.get("net") or {}
+                    r["connection"] = net.get("connection") or explain.connection_label(net)
+                    r["imported"] = bool(meta.get("imported"))
                 return self._send(200, rows)
             if p == "/api/settings":
                 return self._send(200, settings(store))
-            m = re.fullmatch(r"/api/sessions/(\d+)/(report|export\.html|export\.csv|events\.csv)", p)
+            if p in ("/api/compare", "/api/compare/export.html"):
+                try:
+                    a, b = int(qs["a"][0]), int(qs["b"][0])
+                except (KeyError, ValueError, IndexError):
+                    return self._send(400, {"error": "choose two sessions"})
+                cmp = compare.build(store, a, b)
+                if not cmp:
+                    return self._send(404, {"error": "no such session"})
+                if p.endswith("export.html"):
+                    return self._send(200, standalone_page(cmp, "renderCompare", "Connection comparison"),
+                                      TYPES[".html"], {"Content-Disposition": 'attachment; filename="comparison-'
+                                      + _safe_name(cmp["a"]["label"] + "-vs-" + cmp["b"]["label"]) + '.html"'})
+                return self._send(200, cmp)
+            m = re.fullmatch(r"/api/sessions/(\d+)/(report|export\.html|export\.csv|events\.csv|export\.json)", p)
             if m:
                 sid, what = int(m.group(1)), m.group(2)
                 if what == "report":
@@ -112,6 +129,13 @@ def make_handler(mon, store, token=None):
                     name = _safe_name(rep["session"]["name"])
                     return self._send(200, standalone_report(rep), TYPES[".html"],
                                       {"Content-Disposition": f'attachment; filename="report-{name}.html"'})
+                if what == "export.json":
+                    data = store.export_session(sid)
+                    if not data:
+                        return self._send(404, {"error": "no such session"})
+                    return self._send(200, json.dumps(data, separators=(",", ":"), default=str),
+                                      "application/json; charset=utf-8",
+                                      {"Content-Disposition": f'attachment; filename="{export_filename(data)}"'})
                 if what == "export.csv":
                     return self._send(200, ticks_csv(store, sid), "text/csv; charset=utf-8",
                                       {"Content-Disposition": f'attachment; filename="session-{sid}-measurements.csv"'})
@@ -126,6 +150,18 @@ def make_handler(mon, store, token=None):
             if not self._authorized(qs):
                 return self._send(401, {"error": "token required"})
             p = u.path.rstrip("/")
+            if p == "/api/import":
+                n = int(self.headers.get("Content-Length") or 0)
+                if not n or n > 500 * 1024 * 1024:
+                    return self._send(400, {"error": "empty or too large file"})
+                raw = self.rfile.read(n)
+                try:
+                    if raw[:2] == b"\x1f\x8b":
+                        raw = gzip.decompress(raw)
+                    sid = store.import_session(json.loads(raw), qs.get("name", [None])[0])
+                except (ValueError, KeyError, TypeError, OSError) as e:
+                    return self._send(400, {"error": str(e) or "not a valid session file"})
+                return self._send(200, {"ok": True, "session_id": sid})
             body = self._json_body()
             if p == "/api/start":
                 sid = mon.start(body.get("name"))
@@ -194,6 +230,28 @@ def events_csv(store, sid):
         w.writerow([fmt(e["start"]), fmt(e["end"]), e["duration"], e["kind"], e["severity"], e["cause"],
                     e["title"], e["what"], e["todo"]])
     return buf.getvalue()
+
+
+def export_filename(data):
+    """e.g. raspberrypi_Ethernet_2026-11-30_1850.netmon.json  or  LAPTOP_Wi-Fi-HomeNet_2026-11-30_1850.netmon.json"""
+    s = data["session"]
+    conn = (s.get("meta") or {}).get("net", {}).get("connection") or explain.connection_label(
+        (s.get("meta") or {}).get("net") or {})
+    when = time.strftime("%Y-%m-%d_%H%M", time.localtime(s.get("started") or time.time()))
+    return f"{_safe_name(s.get('device'))}_{_safe_name(conn)}_{when}.netmon.json"
+
+
+def standalone_page(data, renderer, title):
+    with open(os.path.join(STATIC, "style.css"), encoding="utf-8") as f:
+        css = f.read()
+    with open(os.path.join(STATIC, "report.js"), encoding="utf-8") as f:
+        js = f.read()
+    payload = json.dumps(data, default=str).replace("</", "<\\/")
+    return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>{title}</title>
+<style>{css}</style></head><body class="standalone"><main id="report" class="report"></main>
+<script>{js}</script><script>{renderer}(document.getElementById('report'), {payload}, {{standalone:true}});</script>
+</body></html>"""
 
 
 def standalone_report(rep):
