@@ -124,6 +124,7 @@ class Monitor:
             self.preparing = True
             self._stop = threading.Event()
             self.started = time.time()
+            self.auto_name = not (name or "").strip()
             name = (name or "").strip() or time.strftime("Session %d %b %H:%M")
             self.sid = self.store.new_session(name, self.device, {})
             t = threading.Thread(target=self._prepare_and_run, name="netmon-main", daemon=True)
@@ -222,8 +223,15 @@ class Monitor:
             if w and net.get("iface_type") == "unknown" and w.get("connected"):
                 net["iface_type"] = "wifi"
             self.wifi_now = w
+        if self.wifi_now and self.wifi_now.get("ssid"):
+            net["ssid"] = self.wifi_now["ssid"]
         net.update(self.backend.public_info() or {})
         self.ip_check_at = time.time() + 900
+        net["connection"] = explain.connection_label(net)
+        if getattr(self, "auto_name", False):
+            # e.g. "raspberrypi · Ethernet · 30 Nov 18:50" or "LAPTOP · Wi-Fi HomeNet · 30 Nov 18:50"
+            self.store.rename_session(self.sid, f"{self.device} · {net['connection']} · "
+                                                f"{time.strftime('%d %b %H:%M', time.localtime(self.started))}")
         self.store.update_session_meta(self.sid, self._meta())
 
     # ------------------------------------------------------------------ ping loop
@@ -457,7 +465,7 @@ class Monitor:
             name = names[i % len(names)]
             i += 1
             ts = time.time()
-            servers = [(s, "system") for s in (self.net.get("dns_servers") or [])[:2]]
+            servers = [(s, "system") for s in (self.net.get("dns_servers") or [])[:3]]
             if PUBLIC_DNS not in [s for s, _ in servers]:
                 servers.append((PUBLIC_DNS, "public"))
             futs = [(s, role, self.pool.submit(self.backend.dns, s, name)) for s, role in servers]
@@ -468,7 +476,23 @@ class Monitor:
                 except Exception:  # noqa: BLE001
                     ms, res = None, "error"
                 results.append((s, role, ms, res))
-            if not any(r[1] == "system" for r in results):
+            sys_rows = [r for r in results if r[1] == "system"]
+            if sys_rows and not any(r[2] is not None for r in sys_rows) and self.last_status == "up":
+                # Before raising a DNS alarm, ask the operating system's own resolver (what browsers use).
+                # If it works, the listed servers simply aren't the ones really in use (VPN adapters,
+                # resolvers that only accept DNS-over-HTTPS...), so we stop testing them directly.
+                ms = self.backend.system_resolve(name)
+                if ms is not None:
+                    self.dns_bypass_streak = getattr(self, "dns_bypass_streak", 0) + 1
+                    results = [r for r in results if r[1] != "system"]
+                    results.append(("system", "system", ms, "ok"))
+                    if self.dns_bypass_streak >= 2:
+                        with self.lock:
+                            self.net["dns_unreachable"] = [r[0] for r in sys_rows]
+                            self.net["dns_servers"] = []
+            elif sys_rows:
+                self.dns_bypass_streak = 0
+            if not sys_rows:
                 ms = self.backend.system_resolve(name)
                 results.append(("system", "system", ms, "ok" if ms is not None else "failed"))
             with self.lock:
@@ -595,6 +619,8 @@ class Monitor:
                     self._point_event("network_change", "info", "local",
                                       {"what": "interface", "from": old.get("iface_type"),
                                        "to": n.get("iface_type")})
+                if n.get("dns_servers") and old.get("dns_unreachable"):
+                    n["dns_servers"] = [x for x in n["dns_servers"] if x not in old["dns_unreachable"]]
                 for k in ("gateway", "iface", "iface_type", "iface_desc", "local_ip", "dns_servers"):
                     if n.get(k):
                         old[k] = n[k]
@@ -694,4 +720,29 @@ class Monitor:
             out["wifi_series"] = [[round(ts, 1), w.get("rssi"), w.get("tx_rate")] for ts, w in list(self.wifi_hist)[-180:]]
             out["events"] = [explain.event_view(e) for e in self.events[-60:]][::-1]
             out["baseline"] = self.baseline
+            out["health"] = explain.health(out["kpi"]["last_5min"], out["current"].get("level"))
+            out["incident_counts"] = {
+                "total": sum(1 for e in self.events if e["severity"] in ("critical", "warning")),
+                "outages": sum(1 for e in self.events if e["kind"] == "outage"),
+                "warnings": sum(1 for e in self.events if e["severity"] == "warning"),
+                "dns": sum(1 for e in self.events if e["kind"] == "dns"),
+                "blips": sum(1 for e in self.events if e["kind"] == "blip"),
+            }
+            out["timeline"] = self._timeline(now)
+            out["events"] = [explain.event_view(e) for e in self.events[-300:]][::-1]
             return out
+
+    def _timeline(self, now):
+        """Per-minute summary of the whole session for the scrollable outage timeline (cached 10 s)."""
+        if not self.sid:
+            return None
+        cache = getattr(self, "_tl_cache", None)
+        if cache and cache[0] == self.sid and now - cache[1] < 10:
+            return cache[2]
+        rows = self.store.query(
+            "SELECT CAST(ts / 60 AS INTEGER) AS m, COUNT(*) AS n, "
+            "SUM(CASE WHEN status NOT IN ('up', 'waking') THEN 1 ELSE 0 END) AS down "
+            "FROM ticks WHERE session_id=? GROUP BY m ORDER BY m", (self.sid,))
+        tl = {"start": self.started, "minutes": [[r["m"] * 60, r["n"], r["down"]] for r in rows]}
+        self._tl_cache = (self.sid, now, tl)
+        return tl

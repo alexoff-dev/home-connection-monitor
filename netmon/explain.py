@@ -21,6 +21,16 @@ def internet_loss_frac(v):
     return round(sum(1 for k in present if v.get(k) is None) / len(present), 2)
 
 
+def connection_label(net):
+    """'Wi-Fi HomeNet', 'Ethernet' or 'Wi-Fi': used in session names, file names and comparisons."""
+    kind = (net or {}).get("iface_type")
+    if kind == "wifi":
+        return f"Wi-Fi {net['ssid']}" if net.get("ssid") else "Wi-Fi"
+    if kind == "ethernet":
+        return "Ethernet"
+    return "Network"
+
+
 def fmt_dur(sec):
     sec = int(round(sec or 0))
     if sec < 60:
@@ -405,3 +415,25 @@ def current_state(mon, ticks):
     if st.get("med") is not None:
         msg = f"Everything is working. Internet ping {st['med']:.0f} ms, {st.get('loss', 0):.1f}% loss in the last minute."
     return {"status": "up", "level": "ok", "headline": "Connected", "detail": msg, "links": links}
+
+
+def health(stats, level):
+    """One 0-100 score and a word for the last few minutes (the Live tab's status tile)."""
+    if not stats or not stats.get("samples"):
+        return {"score": None, "label": "Waiting", "level": "idle"}
+    up = 1 - stats.get("down_s", 0) / stats["samples"]
+    score = 100.0
+    score -= min(60, (1 - up) * 300)
+    score -= min(20, (stats.get("loss") or 0) * 6)
+    med = stats.get("med") or 0
+    score -= 0 if med <= 40 else min(15, (med - 40) / 6)
+    j = stats.get("jitter") or 0
+    score -= 0 if j <= 10 else min(15, (j - 10) / 2)
+    score = max(0, round(score))
+    if level == "bad":
+        return {"score": min(score, 40), "label": "Down", "level": "poor"}
+    if score >= 90 and level != "warn":
+        return {"score": score, "label": "Healthy", "level": "good"}
+    if score >= 70:
+        return {"score": score, "label": "Degraded", "level": "fair"}
+    return {"score": score, "label": "Poor", "level": "poor"}

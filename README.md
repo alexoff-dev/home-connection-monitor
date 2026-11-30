@@ -60,9 +60,28 @@ The iPhone controls the monitor; the monitor itself runs on the Pi (or a PC). Wi
 2. Tap **Share → Add to Home Screen** for an app icon.
 3. Start/stop sessions, run speed tests, check Wi-Fi diagnostics and read reports from there.
 
-## Running several devices
+## Compare Wi-Fi and Ethernet (find the real cause)
 
-Run the monitor on each device you care about (Pi on cable, laptop on Wi-Fi, desktop). Each one has its own dashboard and reports. Start sessions at the same time and compare: if the Pi stayed up while the laptop dropped, it's the Wi-Fi; if both dropped, it's the router or the provider.
+The most reliable way to tell a Wi-Fi problem from a provider problem is to watch both at the same time:
+
+1. Start a session on the **Raspberry Pi on a cable** and on your **PC on Wi-Fi** at about the same time. Sessions are named automatically after the device and the connection, e.g. `raspberrypi · Ethernet · 30 Nov 18:50` or `DESKTOP · Wi-Fi HomeNet · 30 Nov 18:50`.
+2. Stop both. On the Pi, open the report and tap **Download for comparison**. The file is named after the device and connection, e.g. `raspberrypi_Ethernet_2026-11-30_1850.netmon.json`.
+3. On the PC, open the **Compare** tab, upload that file, pick the two sessions and press **Compare**. (It works the other way round too.)
+
+The comparison lines up both sessions second by second:
+
+| What happened | Verdict |
+| --- | --- |
+| Only the Wi-Fi device dropped, the cable stayed online | **Wi-Fi problem** (the line and router were fine) |
+| Both dropped together and the router kept answering | **Provider problem** (nothing in your home) |
+| Both lost the router at the same moment | **Router problem** (froze or rebooted) |
+| Neither dropped, but Wi-Fi had more delay or loss | Wi-Fi quality issue (channel, signal, interference) |
+
+You get a headline ("Your Wi-Fi is the main problem: 5 of 6 drops happened only on Wi-Fi"), side-by-side numbers, a combined chart, and every drop listed with who saw it. Download it as a single HTML file to keep or send to your provider.
+
+## Help on every number
+
+Every number in the dashboard and reports has an **ⓘ** button: what it is, how to read it, benchmark ranges (good / OK / poor) and typical values for fibre, cable, DSL, 4G and Wi-Fi. The coloured bar under each number shows where your result falls.
 
 ## Options
 

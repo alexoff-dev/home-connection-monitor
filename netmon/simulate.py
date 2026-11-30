@@ -16,26 +16,31 @@ SCRIPT = [
     (230, 262, "isp_down"),      # provider outage
     (290, 310, "dns_down"),      # router's DNS fails
     (330, 334, "disassoc"),      # Wi-Fi fully disconnected
+    (345, 352, "router_reboot"), # the router itself stops answering (affects every device)
 ]
+WIFI_ONLY = {"wifi_drop", "weak_signal", "roam_drop", "congestion", "disassoc"}
 
 
 class SimBackend:
     ping_method = "simulated"
 
-    def __init__(self, speed=1.0):
-        self.t0 = time.time()
+    def __init__(self, kind="wifi"):
+        self.kind = kind
+        # Aligned to the clock so a Wi-Fi demo and an Ethernet demo started apart still share one timeline.
+        self.t0 = time.time() // 360 * 360
         self.bssid_a, self.bssid_b = "a4:2b:b0:11:22:33", "a4:2b:b0:11:22:34"
         self.roamed = False
 
     def _phase(self):
         sec = (time.time() - self.t0) % 360
-        return {p for a, b, p in SCRIPT if a <= sec < b}
+        ph = {p for a, b, p in SCRIPT if a <= sec < b}
+        return ph - WIFI_ONLY if self.kind == "ethernet" else ph
 
     # ------------------------------------------------------------------ probes
     def ping(self, host, timeout=0.9):
         ph = self._phase()
         time.sleep(0.01)
-        if "disassoc" in ph or "wifi_drop" in ph or "roam_drop" in ph:
+        if "disassoc" in ph or "wifi_drop" in ph or "roam_drop" in ph or "router_reboot" in ph:
             return None
         loss = 0.002
         gw_base = random.gauss(3, 1)
@@ -46,7 +51,9 @@ class SimBackend:
             loss = 0.03
         if random.random() < loss:
             return None
-        gw = max(0.8, gw_base)
+        if self.kind == "ethernet":
+            gw_base = random.gauss(0.6, 0.15)
+        gw = max(0.3, gw_base)
         if host == "192.168.1.1":
             return round(gw, 2)
         if host == "10.20.0.1":  # provider edge
@@ -65,10 +72,16 @@ class SimBackend:
         return None if "disassoc" in self._phase() else "192.168.1.23"
 
     def netinfo(self):
+        if self.kind == "ethernet":
+            return {"gateway": "192.168.1.1", "iface": "eth0", "iface_type": "ethernet",
+                    "iface_desc": "Simulated Ethernet", "local_ip": "192.168.1.40", "dns_servers": ["192.168.1.1"],
+                    "hostname": "demo-pi"}
         return {"gateway": "192.168.1.1", "iface": "wlan0", "iface_type": "wifi", "iface_desc": "Simulated Wi-Fi",
                 "local_ip": "192.168.1.23", "dns_servers": ["192.168.1.1"], "hostname": "demo"}
 
     def wifi(self, iface):
+        if self.kind == "ethernet":
+            return None
         ph = self._phase()
         if "disassoc" in ph:
             return {"iface": "wlan0", "connected": False}
@@ -86,7 +99,7 @@ class SimBackend:
 
     def dns(self, server, name):
         ph = self._phase()
-        if ph & {"disassoc", "wifi_drop", "roam_drop", "isp_down"}:
+        if ph & {"disassoc", "wifi_drop", "roam_drop", "isp_down", "router_reboot"}:
             return None, "timeout"
         if server == "192.168.1.1" and "dns_down" in ph:
             return None, "timeout"
@@ -97,7 +110,7 @@ class SimBackend:
 
     def http(self, host, path):
         ph = self._phase()
-        if ph & {"disassoc", "wifi_drop", "isp_down", "dns_down"}:
+        if ph & {"disassoc", "wifi_drop", "isp_down", "dns_down", "router_reboot"}:
             return {"url": f"https://{host}{path}", "ok": False, "error": "timed out"}
         c = abs(random.gauss(20, 4))
         return {"url": f"https://{host}{path}", "ok": True, "status": 204, "dns_ms": 1.0, "connect_ms": c,
@@ -114,13 +127,14 @@ class SimBackend:
 
     def speedtest(self, progress):
         idle = 18.0
-        for phase, mbps in (("download", 312.0), ("upload", 41.0)):
+        fast = self.kind == "ethernet"
+        for phase, mbps in (("download", 940.0 if fast else 312.0), ("upload", 480.0 if fast else 41.0)):
             for i in range(16):
                 time.sleep(0.25)
                 progress({"phase": phase, "mbps": round(mbps * min(1, (i + 1) / 6) + random.gauss(0, 4), 1),
                           "elapsed": (i + 1) / 4, "seconds": 4})
-        res = {"idle_ms": idle, "down_mbps": 312.4, "up_mbps": 41.2, "down_loaded_ms": 39.5,
-               "up_loaded_ms": 96.0, "server": "simulated"}
+        res = {"idle_ms": idle, "down_mbps": 936.8 if fast else 312.4, "up_mbps": 471.5 if fast else 41.2,
+               "down_loaded_ms": 39.5, "up_loaded_ms": 96.0, "server": "simulated"}
         from .probes import bufferbloat_grade
         res["bloat_ms"], res["grade"] = bufferbloat_grade(idle, 39.5, 96.0)
         progress({"phase": "done", "result": res})

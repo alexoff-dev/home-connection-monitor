@@ -91,3 +91,52 @@ class Engine(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Compare(unittest.TestCase):
+    """A Wi-Fi laptop and a wired Pi recorded at the same time, then compared (including via export/import)."""
+
+    def _session(self, store, kind, timeline):
+        mon = Monitor(store, SimBackend(kind))
+        mon._reset_live()
+        mon.running = True
+        mon.sid = store.new_session(kind, "pc" if kind == "wifi" else "pi", {})
+        mon.started = 1000.0
+        mon.targets = {"gw": {"host": "192.168.1.1"}, "isp": {"host": "10.0.0.1"},
+                       "i1": {"host": "1.1.1.1"}, "i2": {"host": "8.8.8.8"}, "i3": {"host": "9.9.9.9"}}
+        mon.net = {"iface_type": kind, "gateway": "192.168.1.1", "public_ip": "203.0.113.5",
+                   "ssid": "HomeNet" if kind == "wifi" else None}
+        mon.net["connection"] = "Wi-Fi HomeNet" if kind == "wifi" else "Ethernet"
+        mon.wifi_now = {"connected": True, "rssi": -60} if kind == "wifi" else None
+        t = 1000.0
+        for vals, n in timeline:
+            for _ in range(n):
+                mon._on_tick(t, True, dict(vals))
+                t += 1
+        mon.running = False
+        store.update_session_meta(mon.sid, mon._meta())
+        store.end_session(mon.sid, t)
+        mon.pool.shutdown(wait=False)
+        return mon.sid
+
+    def test_wifi_vs_ethernet(self):
+        from netmon import compare
+        tmp = tempfile.mkdtemp()
+        pc_store = Store(os.path.join(tmp, "pc.db"))
+        pi_store = Store(os.path.join(tmp, "pi.db"))
+        wifi = self._session(pc_store, "wifi", [(UP, 60), (ROUTER_DOWN, 8), (UP, 60), (ROUTER_DOWN, 6), (UP, 40),
+                                                (ISP_DOWN, 20), (UP, 60)])
+        eth = self._session(pi_store, "ethernet", [(UP, 60), (UP, 8), (UP, 60), (UP, 6), (UP, 40),
+                                                   (ISP_DOWN, 20), (UP, 60)])
+        # Move the Pi's session to the PC, as the user would by download + upload
+        imported = pc_store.import_session(pi_store.export_session(eth), "pi_Ethernet.netmon.json")
+        c = compare.build(pc_store, imported, wifi)  # order shouldn't matter
+        self.assertEqual(c["a"]["kind"], "wifi")
+        self.assertEqual(c["main_cause"], "wifi")
+        self.assertEqual(c["counts"]["a_only"], 14)
+        self.assertEqual(c["counts"]["both_down"], 20)
+        verdicts = [i["verdict"] for i in c["incidents"]]
+        self.assertEqual(verdicts, ["Wi-Fi", "Wi-Fi", "Provider"])
+        self.assertIn("Wi-Fi", c["headline"])
+        pc_store.db.close()
+        pi_store.db.close()

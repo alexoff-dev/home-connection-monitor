@@ -137,8 +137,14 @@ def dns_servers():
     servers = []
     try:
         if IS_WIN:
-            ps = ("Get-DnsClientServerAddress -AddressFamily IPv4 | "
-                  "Where-Object {$_.ServerAddresses} | ForEach-Object {$_.ServerAddresses}")
+            # Only the DNS servers of the adapter that carries internet traffic: inactive VPN or
+            # virtual adapters often list DNS servers that are unreachable.
+            ps = ("$r = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | "
+                  "Sort-Object {$_.RouteMetric + $_.InterfaceMetric} | Select-Object -First 1; "
+                  "$d = if ($r) { Get-DnsClientServerAddress -InterfaceIndex $r.InterfaceIndex -AddressFamily IPv4 "
+                  "-ErrorAction SilentlyContinue } ; "
+                  "if (-not ($d.ServerAddresses)) { $d = Get-DnsClientServerAddress -AddressFamily IPv4 } ; "
+                  "$d | Where-Object {$_.ServerAddresses} | ForEach-Object {$_.ServerAddresses}")
             servers = re.findall(IPV4, run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps], timeout=12))
         else:
             if os.path.exists("/etc/resolv.conf"):
