@@ -96,12 +96,15 @@
     tiles.push(T('uptime', 'Uptime', t.uptime_pct, '%', t.outages + ' outage(s), ' + dur(t.downtime) + ' offline', 2));
     $('kpis').innerHTML = d.running ? tiles.join('') : '';
 
-    const ser = d.series || [];
+    // 15 min: every second. 1 hour: 10-second steps (otherwise the line is too dense to read).
+    const hour = range > 900, step = hour ? 10 : 1;
+    const ser = hour ? (d.series_hour || []) : (d.series || []);
     const now = d.now;
-    const bands = ser.filter(p => p[1] !== 'up' && p[1] !== 'waking').map(p => [p[0], p[0] + 1, css('--bad-bg')]);
-    chart($('c-live'), { unit: 'ms', x0: Math.max(now - range, ser.length ? ser[0][0] : now - range), x1: now, bands, series: [
-      { data: ser.map(p => [p[0], p[2]]), color: css('--s2'), width: 1.2, gap: 3 },
-      { data: ser.map(p => [p[0], p[3]]), color: css('--s1'), gap: 3 }] });
+    const bands = ser.filter(p => p[1] !== 'up' && p[1] !== 'waking').map(p => [p[0], p[0] + step, css('--bad-bg')]);
+    // Always show the full window so switching is visible even early in a session.
+    chart($('c-live'), { unit: 'ms', x0: now - range, x1: now, bands, series: [
+      { data: ser.map(p => [p[0], p[2]]), color: css('--s2'), width: 1.2, gap: step * 3 },
+      { data: ser.map(p => [p[0], p[3]]), color: css('--s1'), gap: step * 3 }] });
     $('c-live-legend').innerHTML = legend([['Internet', css('--s1')], ['Router', css('--s2')], ['No connection', css('--bad')]]);
     $('tl-card').classList.toggle('hidden', !d.running);
     if (d.running) drawTimeline(d);

@@ -717,6 +717,7 @@ class Monitor:
                  explain.best_internet(t[3]), explain.internet_loss_frac(t[3])]
                 for t in ticks[-900:]
             ]
+            out["series_hour"] = self._hour_series(ticks, now)
             out["wifi_series"] = [[round(ts, 1), w.get("rssi"), w.get("tx_rate")] for ts, w in list(self.wifi_hist)[-180:]]
             out["events"] = [explain.event_view(e) for e in self.events[-60:]][::-1]
             out["baseline"] = self.baseline
@@ -731,6 +732,22 @@ class Monitor:
             out["timeline"] = self._timeline(now)
             out["events"] = [explain.event_view(e) for e in self.events[-300:]][::-1]
             return out
+
+    @staticmethod
+    def _hour_series(ticks, now, bucket=10):
+        """The last hour in 10-second steps (median ping per step; a step is 'down' if any second was down)."""
+        groups = collections.OrderedDict()
+        for t in ticks:
+            if t[0] >= now - 3600:
+                groups.setdefault(int(t[0] // bucket) * bucket, []).append(t)
+        out = []
+        for ts, rows in groups.items():
+            gw = [t[3].get("gw") for t in rows if t[3].get("gw") is not None]
+            inet = [x for x in (explain.best_internet(t[3]) for t in rows) if x is not None]
+            down = any(t[1] not in ("up", "waking") for t in rows)
+            out.append([ts, "down" if down else "up", round(median(gw), 1) if gw else None,
+                        round(median(inet), 1) if inet else None])
+        return out
 
     def _timeline(self, now):
         """Per-minute summary of the whole session for the scrollable outage timeline (cached 10 s)."""
