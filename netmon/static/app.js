@@ -109,7 +109,10 @@
     $('tl-card').classList.toggle('hidden', !d.running);
     if (d.running) drawTimeline(d);
 
-    const ev = (d.events || []).filter(e => incFilter === 'all' ? true : incFilter === 'outage' ? e.kind === 'outage' : (e.severity === 'critical' || e.severity === 'warning'));
+    const FILT = { problems: e => e.severity === 'critical' || e.severity === 'warning', outage: e => e.kind === 'outage', all: () => true };
+    const LBL = { problems: 'Problems', outage: 'Outages', all: 'Everything' };
+    document.querySelectorAll('#inc-filter button').forEach(b => { b.textContent = `${LBL[b.dataset.f]} (${(d.events || []).filter(FILT[b.dataset.f]).length})`; });
+    const ev = (d.events || []).filter(FILT[incFilter]);
     $('inc-count').textContent = ev.length;
     $('events').innerHTML = ev.length ? ev.map(eventItem).join('') : '<li class="muted" style="display:block">Nothing here yet.</li>';
     $('totals').innerHTML = d.running ? `<dt>Monitoring for</dt><dd>${dur(t.elapsed)}</dd><dt>Uptime</dt><dd>${t.uptime_pct ?? '–'}%</dd>
