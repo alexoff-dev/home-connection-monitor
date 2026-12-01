@@ -221,7 +221,7 @@
         ${snr != null ? `<dt>Noise / SNR ${NM.ib('snr')}</dt><dd>${w.noise} dBm / ${snr} dB</dd>` : ''}
         <dt>Adapter</dt><dd>${esc(w.iface || '–')}</dd>`;
       const ws = d.wifi_series || [];
-      chart($('c-wifi'), { min: -95, max: -30, unit: 'dBm', bands: [[ws.length ? ws[0][0] : d.now - 60, d.now, 'transparent']], series: [
+      chart($('c-wifi'), { min: -90, max: -30, unit: 'dBm', bands: [[ws.length ? ws[0][0] : d.now - 60, d.now, 'transparent']], series: [
         { data: ws.map(p => [p[0], p[1]]), color: css('--s1'), gap: 40 }] });
       const tips = [];
       if (w.rssi != null && w.rssi < -70) tips.push('The signal is weak here. Move closer to the router, or add a mesh access point between.');
