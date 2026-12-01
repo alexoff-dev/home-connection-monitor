@@ -42,6 +42,17 @@ class Engine(unittest.TestCase):
     def kinds(self):
         return [(e["kind"], e["cause"]) for e in self.mon.events]
 
+    def test_live_list_keeps_old_outages(self):
+        self.feed(UP, 10); self.feed(ROUTER_DOWN, 6); self.feed(UP, 5)
+        for i in range(600):   # a long session full of small slowdowns after the outage
+            self.mon.events.append({"kind": "packet_loss", "severity": "warning", "start": self.t + i,
+                                    "end": self.t + i + 30, "cause": "isp", "title": "Packet loss", "values": {"loss": 3.0}})
+        evs, counts = self.mon._events_for_live()
+        self.assertEqual(counts, {"problems": 601, "outage": 1, "all": 601})
+        self.assertLessEqual(len(evs), self.mon.MAX_LIVE_EVENTS)
+        self.assertEqual(evs[-1]["kind"], "outage")       # oldest, still listed
+        self.assertGreater(evs[0]["start"], evs[1]["start"])   # newest first
+
     def test_router_outage_on_wifi(self):
         self.feed(UP, 10); self.feed(ROUTER_DOWN, 6); self.feed(UP, 5)
         self.assertEqual(self.kinds(), [("outage", "router")])

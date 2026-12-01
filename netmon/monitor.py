@@ -719,7 +719,6 @@ class Monitor:
             ]
             out["series_hour"] = self._hour_series(ticks, now)
             out["wifi_series"] = [[round(ts, 1), w.get("rssi"), w.get("tx_rate")] for ts, w in list(self.wifi_hist)[-180:]]
-            out["events"] = [explain.event_view(e) for e in self.events[-60:]][::-1]
             out["baseline"] = self.baseline
             out["health"] = explain.health(out["kpi"]["last_5min"], out["current"].get("level"))
             out["incident_counts"] = {
@@ -730,8 +729,26 @@ class Monitor:
                 "blips": sum(1 for e in self.events if e["kind"] == "blip"),
             }
             out["timeline"] = self._timeline(now)
-            out["events"] = [explain.event_view(e) for e in self.events[-300:]][::-1]
+            out["events"], out["event_counts"] = self._events_for_live()
             return out
+
+    MAX_LIVE_EVENTS = 400
+
+    def _events_for_live(self):
+        """Events for the Live list, newest first. Outages, DNS failures and sleep are always kept, however
+        long the session runs; the many smaller notes are trimmed to the newest ones so the page stays light."""
+        evs = self.events
+        counts = {"problems": sum(1 for e in evs if e["severity"] in ("critical", "warning")),
+                  "outage": sum(1 for e in evs if e["kind"] == "outage"), "all": len(evs)}
+        if len(evs) <= self.MAX_LIVE_EVENTS:
+            keep = evs
+        else:
+            pinned = {id(e) for e in evs if e["kind"] in ("outage", "dns", "sleep")}
+            rest = [e for e in evs if id(e) not in pinned]
+            room = max(self.MAX_LIVE_EVENTS - len(pinned), 100)
+            pinned |= {id(e) for e in rest[-room:]}
+            keep = [e for e in evs if id(e) in pinned]
+        return [explain.event_view(e) for e in keep][::-1], counts
 
     @staticmethod
     def _hour_series(ticks, now, bucket=10):

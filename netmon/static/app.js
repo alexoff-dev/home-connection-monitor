@@ -111,10 +111,14 @@
 
     const FILT = { problems: e => e.severity === 'critical' || e.severity === 'warning', outage: e => e.kind === 'outage', all: () => true };
     const LBL = { problems: 'Problems', outage: 'Outages', all: 'Everything' };
-    document.querySelectorAll('#inc-filter button').forEach(b => { b.textContent = `${LBL[b.dataset.f]} (${(d.events || []).filter(FILT[b.dataset.f]).length})`; });
+    const cnt = d.event_counts || {};
+    const total = f => cnt[f] ?? (d.events || []).filter(FILT[f]).length;
+    document.querySelectorAll('#inc-filter button').forEach(b => { b.textContent = `${LBL[b.dataset.f]} (${total(b.dataset.f)})`; });
     const ev = (d.events || []).filter(FILT[incFilter]);
-    $('inc-count').textContent = ev.length;
-    $('events').innerHTML = ev.length ? ev.map(eventItem).join('') : '<li class="muted" style="display:block">Nothing here yet.</li>';
+    $('inc-count').textContent = total(incFilter);
+    const more = total(incFilter) - ev.length;
+    $('events').innerHTML = (ev.length ? ev.map(eventItem).join('') : '<li class="muted" style="display:block">Nothing here yet.</li>')
+      + (more > 0 ? `<li class="muted" style="display:block">${more} older item(s) not shown here. Stop the session to see every one in the report.</li>` : '');
     $('totals').innerHTML = d.running ? `<dt>Monitoring for</dt><dd>${dur(t.elapsed)}</dd><dt>Uptime</dt><dd>${t.uptime_pct ?? '–'}%</dd>
       <dt>Outages</dt><dd>${t.outages} (${dur(t.downtime)} offline)</dd><dt>Brief hiccups</dt><dd>${t.blips}</dd>
       ${t.asleep ? `<dt>Device asleep</dt><dd>${dur(t.asleep)} (not counted)</dd>` : ''}` : '<dt>Status</dt><dd>Not running</dd>';
