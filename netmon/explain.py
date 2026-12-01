@@ -77,28 +77,52 @@ def root_cause(statuses):
     return bad[0]
 
 
+def robust_loss(rows, keys=INTERNET_KEYS):
+    """Internet packet loss that one misbehaving test server can't inflate.
+
+    Loss on your own line hits every server about equally, while a server that rate-limits or ignores
+    some pings loses only its own replies. So we take the per-server loss and use the middle value
+    (with three servers the median; with two the lower one). Only 'up' seconds count: loss during an
+    outage is reported as the outage itself. Returns (loss %, {key: loss %}) or (None, {})."""
+    sent = {k: 0 for k in keys}
+    lost = {k: 0 for k in keys}
+    for t in rows:
+        if t[1] != "up":
+            continue
+        for k in keys:
+            if k in t[3]:
+                sent[k] += 1
+                lost[k] += t[3][k] is None
+    per = {k: 100.0 * lost[k] / sent[k] for k in keys if sent[k]}
+    if not per:
+        return None, {}
+    vals = sorted(per.values())
+    return vals[(len(vals) - 1) // 2], per
+
+
+def unreliable_targets(per, loss):
+    """Servers that lost far more than the connection as a whole: their own problem, not yours."""
+    if len(per) < 3 or loss is None:
+        return []
+    return [k for k, v in per.items() if v >= 2 and v >= 3 * loss + 1]
+
+
 def window_stats(rows, targets):
     """Latency / loss / jitter over a list of ticks (ts, status, has_ip, values)."""
     if not rows:
         return {}
     inet_keys = [k for k in INTERNET_KEYS if k in targets] or list(INTERNET_KEYS)
-    sent = lost = 0
-    per_target = {k: [] for k in inet_keys}
-    for t in rows:
-        counted = t[1] == "up"  # loss during outages is reported as the outage itself
-        for k in inet_keys:
-            v = t[3].get(k)
-            per_target[k].append(v)
-            if counted:
-                sent += 1
-                lost += v is None
+    per_target = {k: [t[3].get(k) for t in rows] for k in inet_keys}
+    loss, loss_by = robust_loss(rows, inet_keys)
     best = [best_internet(t[3]) for t in rows]
     best_ok = [b for b in best if b is not None]
     jit = [j for j in (jitter(per_target[k]) for k in inet_keys) if j is not None]
     out = {
         "samples": len(rows),
         "med": round(median(best_ok), 1) if best_ok else None,
-        "loss": round(100 * lost / sent, 2) if sent else None,
+        "loss": round(loss, 2) if loss is not None else None,
+        "loss_by_target": {k: round(v, 2) for k, v in loss_by.items()},
+        "unreliable": unreliable_targets(loss_by, loss),
         "jitter": round(min(jit), 1) if jit else None,
         "down_s": sum(1 for t in rows if t[1] not in ("up", "waking")),
     }

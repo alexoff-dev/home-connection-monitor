@@ -67,14 +67,13 @@ def _series(ticks, events, points=600):
         inet = [explain.best_internet(t[3]) for t in rows]
         ok = [x for x in inet if x is not None]
         gw = [t[3].get("gw") for t in rows if t[3].get("gw") is not None]
-        losses = [explain.internet_loss_frac(t[3]) for t in rows if t[1] == "up"]
-        losses = [x for x in losses if x is not None]
+        loss, _ = explain.robust_loss(rows)
         out.append([
             round(t0 + b * step, 1),
             round(median(ok), 1) if ok else None,
             round(percentile(ok, 95), 1) if ok else None,
             round(median(gw), 1) if gw else None,
-            round(100 * sum(losses) / len(losses), 1) if losses else None,
+            round(loss, 1) if loss is not None else None,
             round(sum(1 for t in rows if t[1] not in ("up", "waking")) / len(rows), 2),
         ])
     return out
@@ -343,6 +342,11 @@ def _findings(st, outages, blips, events, dns, wifi_sum, speed, hourly, net, tar
                 "If this persists, report it to your provider.")
     elif loss is not None:
         add("good", "Almost no packet loss", f"Only {loss:.2f}% of test messages were lost outside of outages.")
+    for k in st.get("unreliable") or []:
+        host = (targets.get(k) or {}).get("host", k)
+        add("info", f"Test server {host} ignored {st['loss_by_target'][k]:.1f}% of pings (not counted)",
+            "The other test servers answered normally at the same time, so this was that server limiting "
+            "pings, not a problem with your connection. It is left out of the packet loss figure.")
 
     # Latency and jitter
     med, p95, jit = st.get("med"), st.get("p95"), st.get("jitter")
