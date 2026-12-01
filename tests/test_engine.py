@@ -3,7 +3,7 @@ import os
 import tempfile
 import unittest
 
-from netmon import report
+from netmon import explain, report
 from netmon.monitor import Monitor
 from netmon.simulate import SimBackend
 from netmon.store import Store
@@ -52,6 +52,31 @@ class Engine(unittest.TestCase):
         self.assertLessEqual(len(evs), self.mon.MAX_LIVE_EVENTS)
         self.assertEqual(evs[-1]["kind"], "outage")       # oldest, still listed
         self.assertGreater(evs[0]["start"], evs[1]["start"])   # newest first
+
+    def test_one_lossy_test_server_is_ignored(self):
+        flaky = dict(UP); flaky["i3"] = None
+        for i in range(300):   # 9.9.9.9 drops every 7th ping, the others answer every time
+            self.feed(flaky if i % 7 == 0 else UP, 1)
+        self.assertEqual([e for e in self.mon.events if e["kind"] == "packet_loss"], [])
+        st = explain.window_stats(list(self.mon.ticks), self.mon.targets)
+        self.assertEqual(st["loss"], 0)
+        self.assertEqual(st["unreliable"], ["i3"])
+        self.assertGreater(st["loss_by_target"]["i3"], 10)
+        self.store.end_session(self.mon.sid, self.t)
+        r = report.build(self.store, self.mon.sid)
+        self.assertTrue(any("ignored" in f["title"] for f in r["findings"]))
+        self.assertEqual(r["stats"]["loss"], 0)
+
+    def test_real_loss_still_counts(self):
+        for i in range(300):   # every server loses 1 ping in 10, at random moments: that's the line
+            v = dict(UP)
+            for k, off in (("i1", 0), ("i2", 3), ("i3", 6)):
+                if i % 10 == off:
+                    v[k] = None
+            self.feed(v, 1)
+        st = explain.window_stats(list(self.mon.ticks), self.mon.targets)
+        self.assertAlmostEqual(st["loss"], 10, delta=0.5)
+        self.assertEqual(st["unreliable"], [])
 
     def test_router_outage_on_wifi(self):
         self.feed(UP, 10); self.feed(ROUTER_DOWN, 6); self.feed(UP, 5)
