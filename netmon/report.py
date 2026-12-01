@@ -102,7 +102,13 @@ def build(store, sid):
     downtime = sum((e["end"] or end) - e["start"] for e in outages)
     uptime = max(0.0, 100 * (1 - downtime / monitored)) if ticks else None
 
-    up_ticks = [t for t in ticks if t[1] == "up"]
+    # While a speed test fills the line, ping rises and some pings are lost on purpose. Those seconds say
+    # nothing about the connection's normal quality, so they are left out of ping, jitter and loss figures.
+    busy = []
+    for r in d["speed"]:
+        extra = json.loads(r.get("detail") or "{}")
+        busy.append((extra.get("started") or r["ts"] - 30, r["ts"] + 2))
+    up_ticks = [t for t in ticks if t[1] == "up" and not any(a <= t[0] <= b for a, b in busy)]
     st = explain.window_stats(up_ticks, targets) if up_ticks else {}
     best = [explain.best_internet(t[3]) for t in up_ticks]
     best = [b for b in best if b is not None]

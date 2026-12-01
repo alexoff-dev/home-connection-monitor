@@ -137,6 +137,10 @@ class Store:
         if sets:
             self._exec(f"UPDATE events SET {', '.join(sets)} WHERE id=?", (*args, eid))
 
+    def reopen_event(self, eid):
+        """Mark a finished event as ongoing again (a slowdown that came back after a short pause)."""
+        self._exec("UPDATE events SET end=NULL WHERE id=?", (eid,))
+
     def add_speedtest(self, sid, ts, r):
         self._exec("INSERT INTO speedtests VALUES (?,?,?,?,?,?,?,?,?,?)",
                    (sid, ts, r.get("down_mbps"), r.get("up_mbps"), r.get("idle_ms"), r.get("down_loaded_ms"),

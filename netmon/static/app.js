@@ -85,7 +85,7 @@
       `<div class="kpi status ${hc.level || ''}"><div class="name">Connection status<button type="button" class="ib" data-g="status" data-v="${hc.score ?? ''}">i</button></div>
         <div class="value">${esc(hc.label || '–')}${hc.score != null ? `<small>${hc.score}/100</small>` : ''}</div>${NM.benchBar('status', hc.score)}<div class="help">last 5 minutes, all checks combined</div></div>`,
       `<div class="kpi ${ic.outages ? 'poor' : ic.total ? 'fair' : 'good'}"><div class="name">Incidents<button type="button" class="ib" data-g="outage">i</button></div>
-        <div class="value">${ic.total ?? 0}</div><div class="sub">${ic.outages || 0} outage(s) · ${ic.warnings || 0} slowdown(s) · ${ic.dns || 0} DNS</div><div class="help">${ic.blips || 0} brief hiccup(s) not counted</div></div>`,
+        <div class="value">${ic.total ?? 0}</div><div class="sub">${ic.outages || 0} outage(s) · ${ic.slowdowns ?? ic.warnings ?? 0} slowdown(s) · ${ic.dns || 0} DNS${ic.warnings > (ic.slowdowns ?? ic.warnings) ? ' · ' + (ic.warnings - ic.slowdowns) + ' other warning(s)' : ''}</div><div class="help">${ic.blips || 0} brief hiccup(s) not counted</div></div>`,
       T('ping', 'Internet ping', k1.med, 'ms', 'last minute, median'),
       T('jitter', 'Jitter', k5.jitter, 'ms', 'ping variation, 5 min', 1),
       T('loss', 'Packet loss', k5.loss, '%', 'last 5 minutes', 1),

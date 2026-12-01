@@ -16,6 +16,8 @@ OUTAGE_END_TICKS = 2     # good seconds needed to call it over
 PING_TIMEOUT = 0.9
 SLEEP_GAP = 15           # a pause this long between one-second ticks means the computer was asleep
 WAKE_GRACE = 30          # seconds after waking during which reconnecting is not counted as an outage
+DEGR_END_CHECKS = 3      # good 10-second checks in a row before a slowdown is called over
+DEGR_MERGE_GAP = 300     # a slowdown that returns within 5 minutes continues the same incident
 
 # How "close to you" each failure is: the closest failing link is the root cause.
 LOCALITY = ["local", "router", "modem", "isp_edge", "isp_core", "isp", "internet"]
@@ -100,6 +102,7 @@ class Monitor:
         self.down_ticks = []        # statuses during the current failure run
         self.outage = None          # open outage event
         self.degr = {}              # kind -> open degradation event
+        self.degr_recent = {}       # kind -> last finished degradation event (to merge quick returns)
         self.dns_fail_streak = 0
         self.dns_ok_streak = 0
         self.dns_event = None
@@ -334,6 +337,7 @@ class Monitor:
         self.down_ticks = []
         for kind in list(self.degr):
             self._end_degradation(kind, gap_start)
+        self.degr_recent = {}  # don't join slowdowns across a period that wasn't measured
         self.asleep_seconds += ts - gap_start
         self.wake_grace_until = ts + WAKE_GRACE
         ev = {"kind": "sleep", "severity": "info", "start": gap_start, "end": ts, "cause": "device_sleep",
@@ -345,6 +349,7 @@ class Monitor:
 
     # ------------------------------------------------------------------ outages
     def _open_outage(self):
+        self.degr_recent = {}  # a slowdown after an outage is a new incident
         cause = explain.root_cause(self.down_ticks)
         ev = {"kind": "outage", "severity": "critical", "start": self.down_start, "end": None,
               "cause": cause, "statuses": list(self.down_ticks), "wifi_before": self.pre_wifi,
@@ -412,7 +417,8 @@ class Monitor:
         return explain.window_stats(rows, self.targets)
 
     def _check_degradation(self, ts):
-        if self.speed["running"] or self.outage or "internet" not in self.baseline:
+        if self.speed["running"] or ts < getattr(self, "speed_quiet_until", 0) or self.outage \
+                or "internet" not in self.baseline:
             return
         rows = [t for t in list(self.ticks)[-30:] if t[1] == "up"]
         if len(rows) < 20:
@@ -428,18 +434,35 @@ class Monitor:
             "high_latency": st.get("med") is not None and st["med"] > max(base * 2.5, base + 50),
             "jitter": (st.get("jitter") or 0) > 30,
         }
+        # A slowdown ends only once the value is clearly back to normal, not as soon as it dips just under
+        # the alarm level. Without this gap, a connection hovering around the limit opened a new incident
+        # every minute or two (hundreds per day for one steady problem).
+        cleared = {
+            "packet_loss": (st.get("loss") or 0) < 2,
+            "high_latency": st.get("med") is None or st["med"] <= max(base * 2, base + 35),
+            "jitter": (st.get("jitter") or 0) <= 20,
+        }
         for kind, bad in checks.items():
             ev = self.degr.get(kind)
             if bad and ev is None:
+                prev = self.degr_recent.get(kind)
+                if prev is not None and prev.get("end") is not None and rows[0][0] - prev["end"] <= DEGR_MERGE_GAP:
+                    # The same problem came back after a short pause: continue that incident.
+                    ev = prev
+                    ev["end"] = None
+                    ev["good_checks"] = 0
+                    self.store.reopen_event(ev["id"])
+                    self.degr[kind] = ev
+                    continue
                 ev = {"kind": kind, "severity": "warning", "start": rows[0][0], "end": None, "cause": where,
-                      "where": where, "values": st, "iface_type": self.net.get("iface_type"), "bad_checks": 0}
+                      "where": where, "values": st, "iface_type": self.net.get("iface_type"), "good_checks": 0}
                 ev["title"] = explain.title(ev)
                 ev["id"] = self.store.add_event(self.sid, kind, "warning", ev["start"], None, where, ev["title"],
                                                 self._event_detail(ev))
                 self.degr[kind] = ev
                 self.events.append(ev)
             elif ev is not None:
-                if bad:
+                if bad or not cleared[kind]:
                     ev["good_checks"] = 0
                     worst = ev["values"]
                     for k in ("loss", "med", "jitter", "gw_loss", "gw_med"):
@@ -447,12 +470,13 @@ class Monitor:
                             worst[k] = st[k]
                 else:
                     ev["good_checks"] = ev.get("good_checks", 0) + 1
-                    if ev["good_checks"] >= 2:
+                    if ev["good_checks"] >= DEGR_END_CHECKS:
                         self._end_degradation(kind, ts)
 
     def _end_degradation(self, kind, ts):
         ev = self.degr.pop(kind)
         ev["end"] = ts
+        self.degr_recent[kind] = ev
         ev["title"] = explain.title(ev)
         self.store.update_event(ev["id"], end=ts, title=ev["title"], detail=self._event_detail(ev))
 
@@ -659,8 +683,10 @@ class Monitor:
             self.speed["progress"] = d
 
         def work():
+            started = time.time()
             try:
                 r = self.backend.speedtest(progress)
+                r["started"] = started
                 r["ts"] = time.time()
                 self.speed["last"] = r
                 if self.sid:
@@ -673,6 +699,7 @@ class Monitor:
                 self.speed["last"] = {"error": str(e), "ts": time.time()}
             finally:
                 self.speed["running"] = False
+                self.speed_quiet_until = time.time() + 30  # the next 30 s window still holds speed-test seconds
 
         threading.Thread(target=work, name="speedtest", daemon=True).start()
         return True
@@ -725,6 +752,7 @@ class Monitor:
                 "total": sum(1 for e in self.events if e["severity"] in ("critical", "warning")),
                 "outages": sum(1 for e in self.events if e["kind"] == "outage"),
                 "warnings": sum(1 for e in self.events if e["severity"] == "warning"),
+                "slowdowns": sum(1 for e in self.events if e["kind"] in ("packet_loss", "high_latency", "jitter")),
                 "dns": sum(1 for e in self.events if e["kind"] == "dns"),
                 "blips": sum(1 for e in self.events if e["kind"] == "blip"),
             }
