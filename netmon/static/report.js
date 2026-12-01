@@ -98,7 +98,8 @@
     const w = canvas.clientWidth || 600, h = canvas.clientHeight || 190;
     canvas.width = w * dpr; canvas.height = h * dpr;
     const g = canvas.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, h);
-    const L = 44, R = 10, T = 8, B = 22, pw = w - L - R, ph = h - T - B;
+    const R = 10, T = 8, B = 22, ph = h - T - B;
+    let L = 44, pw = w - L - R;
     let xs = [], ys = [];
     o.series.forEach(s => s.data.forEach(p => { xs.push(p[0]); if (p[1] != null) ys.push(p[1]); }));
     (o.bands || []).forEach(b => { xs.push(b[0]); xs.push(b[1]); });
@@ -108,22 +109,28 @@
     const x0 = o.x0 != null ? o.x0 : Math.min.apply(null, xs), x1 = o.x1 != null ? o.x1 : Math.max.apply(null, xs);
     let ymin = o.min != null ? o.min : 0, ymax = o.max != null ? o.max : niceMax(Math.max.apply(null, ys.concat([1])) * 1.1);
     if (o.max == null && ys.length) { const sorted = ys.slice().sort((a, b) => a - b); const p98 = sorted[Math.floor(sorted.length * 0.98)]; ymax = niceMax(Math.max(p98 * 1.25, 5)); }
+    // tick labels; widen the left margin when they need it (e.g. "-30 dBm") so nothing is clipped
+    const ticks = [];
+    for (let i = 0; i <= 4; i++) { const v = ymin + (ymax - ymin) * i / 4; ticks.push([v, (Math.abs(v) >= 100 ? Math.round(v) : +v.toFixed(1)) + (i === 4 && o.unit ? ' ' + o.unit : '')]); }
+    L = Math.max(44, Math.ceil(Math.max.apply(null, ticks.map(t => g.measureText(t[1]).width))) + 10); pw = w - L - R;
     const X = t => L + (x1 > x0 ? (t - x0) / (x1 - x0) * pw : pw);
     const Y = v => T + ph - (Math.min(Math.max(v, ymin), ymax) - ymin) / (ymax - ymin) * ph;
     (o.bands || []).forEach(b => { g.fillStyle = b[2]; g.fillRect(X(b[0]), T, Math.max(2, X(b[1]) - X(b[0])), ph); });
     g.strokeStyle = css('--grid'); g.lineWidth = 1; g.fillStyle = css('--muted'); g.textAlign = 'right'; g.textBaseline = 'middle';
-    for (let i = 0; i <= 4; i++) {
-      const v = ymin + (ymax - ymin) * i / 4, y = Math.round(Y(v)) + 0.5;
+    ticks.forEach(([v, label]) => {
+      const y = Math.round(Y(v)) + 0.5;
       g.beginPath(); g.moveTo(L, y); g.lineTo(w - R, y); g.stroke();
-      g.fillText((Math.abs(v) >= 100 ? Math.round(v) : +v.toFixed(1)) + (i === 4 && o.unit ? ' ' + o.unit : ''), L - 6, y);
-    }
+      g.fillText(label, L - 6, y);
+    });
     g.textAlign = 'center'; g.textBaseline = 'top';
     const span = x1 - x0, n = Math.max(2, Math.floor(pw / 80));
-    for (let i = 0; i <= n; i++) { const t = x0 + span * i / n; g.fillText(span > 86400 * 2 ? new Date(t * 1000).toLocaleDateString(undefined, { day: 'numeric', month: 'short' }) : hhmm(t, span < 600), X(t), T + ph + 6); }
+    for (let i = 0; i <= n; i++) { const t = x0 + span * i / n; g.textAlign = i === n ? 'right' : 'center'; g.fillText(span > 86400 * 2 ? new Date(t * 1000).toLocaleDateString(undefined, { day: 'numeric', month: 'short' }) : hhmm(t, span < 600), i === n ? w - R : X(t), T + ph + 6); }
     o.series.forEach(s => {
       g.strokeStyle = s.color; g.lineWidth = s.width || 1.6; g.lineJoin = 'round'; g.beginPath();
       let pen = false, prevT = null;
-      const gap = s.gap || (span / 120);
+      // break the line only on real holes: never closer than 3x the typical spacing of the (possibly thinned) data
+      const pts = s.data.filter(p => p[1] != null), step = pts.length > 1 ? (pts[pts.length - 1][0] - pts[0][0]) / (pts.length - 1) : 0;
+      const gap = Math.max(s.gap || (span / 120), step * 3);
       s.data.forEach(p => {
         if (p[1] == null || (prevT != null && p[0] - prevT > gap)) { pen = false; }
         if (p[1] != null) { const x = X(p[0]), y = Y(p[1]); if (pen) g.lineTo(x, y); else g.moveTo(x, y); pen = true; }
@@ -217,7 +224,7 @@
       const c2 = el.querySelector('#rc-loss');
       if (c2) chart(c2, { unit: '%', bands, series: [{ data: ser.map(p => [p[0], p[4]]), color: css('--warn') }] });
       const c3 = el.querySelector('#rc-wifi');
-      if (c3 && wifi) chart(c3, { unit: 'dBm', min: -95, max: -30, series: [{ data: wifi.series.map(p => [p[0], p[1]]), color: css('--s1'), gap: 60 }] });
+      if (c3 && wifi) chart(c3, { unit: 'dBm', min: -90, max: -30, series: [{ data: wifi.series.map(p => [p[0], p[1]]), color: css('--s1'), gap: 60 }] });
     };
     draw();
     if (!el._resizeBound) { el._resizeBound = true; window.addEventListener('resize', () => { if (el.isConnected && el.offsetParent && el._draw) el._draw(); }); }
