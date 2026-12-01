@@ -119,3 +119,33 @@ class LocalizedWindowsPing(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SlowdownFiguresMatchTiles(Base):
+    def test_event_reports_average_loss_not_worst_half_minute(self):
+        # A steady ~3% loss on every server: the incident text once said "about 10%" (its worst 30 s)
+        # while the packet loss tile said 3%.
+        self.feed(300)
+        self.feed(900, loss=0.03, rng=random.Random(5))
+        ev = next(e for e in self.mon.events if e["kind"] == "packet_loss")
+        avg5 = explain.window_stats(list(self.mon.ticks)[-300:], self.mon.targets)["loss"]
+        self.assertLess(abs(ev["values"]["loss"] - 3), 1.5)
+        self.assertGreater(ev["values"]["peak"]["loss"], ev["values"]["loss"])
+        what = explain.explanation(ev)[0]
+        self.assertIn("worst half-minute", what)
+        self.assertNotIn("perfectly", what)
+        self.assertLess(abs(ev["values"]["loss"] - avg5), 2)
+
+    def test_two_slowdowns_do_not_share_figures(self):
+        self.feed(300)
+        rng = random.Random(3)
+        for _ in range(120):   # loss and jitter at the same time
+            v = dict(UP)
+            for k in ("i1", "i2", "i3"):
+                v[k] = None if rng.random() < 0.2 else rng.choice([2.0, 90.0])
+            v["i1"] = v["i1"] or 2.0   # one server always answers, so the second counts as "up"
+            self.mon._on_tick(self.t, True, v)
+            self.t += 1
+        evs = {e["kind"]: e for e in self.mon.events if e["kind"] in ("packet_loss", "jitter")}
+        self.assertEqual(set(evs), {"packet_loss", "jitter"})
+        self.assertIsNot(evs["packet_loss"]["values"], evs["jitter"]["values"])

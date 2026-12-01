@@ -160,6 +160,11 @@ def outage_context(ev):
 
 # --------------------------------------------------------------------------- titles and explanations
 
+def _pct(x):
+    """12 -> '12%', 3.4 -> '3.4%', 0.6 -> '0.6%' (whole numbers hide small but real loss)."""
+    return f"{x:.0f}%" if x >= 10 else f"{x:.1f}%".replace(".0%", "%")
+
+
 def _link_word(ev):
     return "Wi-Fi" if ev.get("iface_type") == "wifi" else "network cable" if ev.get("iface_type") == "ethernet" \
         else "network connection"
@@ -286,15 +291,21 @@ def explanation(ev):
         else:
             todo = "Restart your router. If it continues, contact your provider."
     elif k == "packet_loss":
-        lo = v.get("loss")
+        lo = v.get("loss") or 0
+        pk = (v.get("peak") or {}).get("loss")
+        amount = f"About {_pct(lo)} of test messages"
+        peak = f" (up to {_pct(pk)} in the worst half-minute)" if pk is not None and pk >= lo + 2 else ""
+        gl = v.get("gw_loss")
         if c == "local":
-            what = (f"About {lo:.0f}% of test messages were lost, and the loss already started between this "
+            what = (f"{amount} were lost{peak}, and the loss already started between this "
                     f"device and your router ({_link_word(ev)}).")
             todo = ("Interference or weak signal on Wi-Fi is the usual cause. Try the 5 GHz band, move closer, "
                     "or change the router's Wi-Fi channel." if wifi else "Check the cable and the router.")
         else:
-            what = (f"About {lo:.0f}% of test messages to the internet were lost, while your router answered "
-                    "perfectly. The loss is on the provider's side.")
+            router = ("your router answered every time" if not gl else
+                      f"your router answered almost every time ({gl:.1f}% lost)")
+            what = (f"{amount} to the internet were lost{peak}, while {router}. The loss is beyond your router, "
+                    "on the provider's side.")
             todo = "Calls and games will stutter. If it lasts or repeats, report it to your provider."
     elif k == "high_latency":
         med = v.get("med")
