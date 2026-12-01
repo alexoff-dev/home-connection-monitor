@@ -70,7 +70,9 @@ def root_cause(statuses):
     bad = [s for s in statuses if s in LOCALITY]
     if not bad:
         return "internet"
-    need = max(1, int(len(bad) * 0.2))
+    # In a failure of 3+ seconds, one stray second (a router briefly too busy to answer a ping, which
+    # routers do under load) must not be enough to blame your home: require at least 2 such seconds.
+    need = max(1 if len(bad) <= 2 else 2, -(-len(bad) // 5))
     for s in LOCALITY:
         if bad.count(s) >= need:
             return s
@@ -434,10 +436,28 @@ def current_state(mon, ticks):
         what, todo = explanation(ev)
         return {"status": "degraded", "level": "warn", "headline": title(ev), "detail": what, "todo": todo,
                 "links": links}
-    st = window_stats(ticks[-60:], tg)
+    # Use the same 5-minute window and score as the Connection status tile, so the banner never says
+    # "everything is working" while the tile next to it says Degraded.
+    st = window_stats([t for t in ticks if t[0] >= last[0] - 300], tg)
+    h = health(st, "ok")
+    if st.get("med") is not None and h.get("label") in ("Degraded", "Poor"):
+        issues = []
+        if (st.get("loss") or 0) >= 1:
+            issues.append(f"{st['loss']:.1f}% of test messages were lost")
+        if (st.get("jitter") or 0) > 10:
+            issues.append(f"the ping is jumping around by {st['jitter']:.0f} ms")
+        if st["med"] > 40:
+            issues.append(f"the ping is high ({st['med']:.0f} ms)")
+        if st.get("down_s"):
+            issues.append(f"it dropped for {fmt_dur(st['down_s'])}")
+        detail = ("The internet works, but in the last 5 minutes " + (" and ".join(issues) or "it was unstable")
+                  + ". Calls and games may stutter.")
+        return {"status": "up", "level": "warn", "headline": "Connected, but unstable", "detail": detail,
+                "links": links}
     msg = "Everything is working normally."
     if st.get("med") is not None:
-        msg = f"Everything is working. Internet ping {st['med']:.0f} ms, {st.get('loss', 0):.1f}% loss in the last minute."
+        msg = (f"Everything is working. Internet ping {st['med']:.0f} ms, "
+               f"{st.get('loss') or 0:.1f}% loss in the last 5 minutes.")
     return {"status": "up", "level": "ok", "headline": "Connected", "detail": msg, "links": links}
 
 

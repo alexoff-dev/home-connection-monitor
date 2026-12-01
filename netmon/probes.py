@@ -110,7 +110,11 @@ class Pinger:
             return None
         if IS_WIN and ("TTL=" not in out.upper()):
             return None  # "Destination host unreachable" returns rc 0 on Windows
-        m = re.search(r"[=<]\s*([\d.,]+)\s*ms", out)
+        # "time=12 ms" / "time<1ms" in English. Windows in other languages translates the unit
+        # ("время=12мс"), so also accept the number written just before "TTL=". Falling back to the wall-clock
+        # time would add the tens of milliseconds it takes to start ping.exe to every reading.
+        m = (re.search(r"[=<]\s*([\d.,]+)\s*ms\b", out, re.I)
+             or re.search(r"[=<]\s*([\d.,]+)\s*\S{0,6}\s+TTL[=:]", out, re.I))
         if m:
             v = float(m.group(1).replace(",", "."))
             return 0.5 if "<" in m.group(0) else round(v, 2)
