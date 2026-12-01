@@ -123,8 +123,15 @@
       g.fillText(label, L - 6, y);
     });
     g.textAlign = 'center'; g.textBaseline = 'top';
-    const span = x1 - x0, n = Math.max(2, Math.floor(pw / 80));
-    for (let i = 0; i <= n; i++) { const t = x0 + span * i / n; g.textAlign = i === n ? 'right' : 'center'; g.fillText(span > 86400 * 2 ? new Date(t * 1000).toLocaleDateString(undefined, { day: 'numeric', month: 'short' }) : hhmm(t, span < 600), i === n ? w - R : X(t), T + ph + 6); }
+    // time labels: seconds on short windows and always on the last label (the exact end); first and last
+    // labels are aligned to the plot edges so they are never cut off
+    const span = x1 - x0, secs = span <= 3600, n = Math.max(2, Math.floor(pw / (secs ? 100 : 80)));
+    for (let i = 0; i <= n; i++) {
+      const t = x0 + span * i / n;
+      const label = span > 86400 * 2 ? new Date(t * 1000).toLocaleDateString(undefined, { day: 'numeric', month: 'short' }) : hhmm(t, secs || i === n);
+      g.textAlign = i === 0 ? 'left' : i === n ? 'right' : 'center';
+      g.fillText(label, i === 0 ? L : i === n ? w - R : X(t), T + ph + 6);
+    }
     o.series.forEach(s => {
       g.strokeStyle = s.color; g.lineWidth = s.width || 1.6; g.lineJoin = 'round'; g.beginPath();
       let pen = false, prevT = null;
