@@ -451,27 +451,50 @@ class Monitor:
                     ev = prev
                     ev["end"] = None
                     ev["good_checks"] = 0
+                    self._accumulate(ev, st)
                     self.store.reopen_event(ev["id"])
                     self.degr[kind] = ev
                     continue
                 ev = {"kind": kind, "severity": "warning", "start": rows[0][0], "end": None, "cause": where,
-                      "where": where, "values": st, "iface_type": self.net.get("iface_type"), "good_checks": 0}
+                      "where": where, "values": dict(st), "iface_type": self.net.get("iface_type"), "good_checks": 0}
+                self._accumulate(ev, st, first=True)
                 ev["title"] = explain.title(ev)
                 ev["id"] = self.store.add_event(self.sid, kind, "warning", ev["start"], None, where, ev["title"],
                                                 self._event_detail(ev))
                 self.degr[kind] = ev
                 self.events.append(ev)
             elif ev is not None:
+                self._accumulate(ev, st)
                 if bad or not cleared[kind]:
                     ev["good_checks"] = 0
-                    worst = ev["values"]
-                    for k in ("loss", "med", "jitter", "gw_loss", "gw_med"):
-                        if st.get(k) is not None and (worst.get(k) is None or st[k] > worst[k]):
-                            worst[k] = st[k]
                 else:
                     ev["good_checks"] = ev.get("good_checks", 0) + 1
                     if ev["good_checks"] >= DEGR_END_CHECKS:
                         self._end_degradation(kind, ts)
+
+    DEGR_KEYS = ("loss", "med", "jitter", "gw_loss", "gw_med")
+
+    @classmethod
+    def _accumulate(cls, ev, st, first=False):
+        """Keep a slowdown's figures as the average over its whole duration, plus the worst half-minute.
+
+        The text used to show only the worst 30-second window, so a steady 3% loss was reported as "about
+        10% lost" (one unlucky half-minute) while the packet loss tile, averaging 5 minutes, said 3%."""
+        v = ev["values"]
+        sums = ev.setdefault("_sums", {})
+        n = ev["_n"] = ev.get("_n", 0) + 1
+        peak = v.setdefault("peak", {})
+        for k in cls.DEGR_KEYS:
+            x = st.get(k)
+            if x is None:
+                continue
+            cnt_key = "_cnt_" + k
+            sums[k] = (0 if first else sums.get(k, 0)) + x
+            ev[cnt_key] = (0 if first else ev.get(cnt_key, 0)) + 1
+            v[k] = round(sums[k] / ev[cnt_key], 2)
+            if peak.get(k) is None or x > peak[k]:
+                peak[k] = x
+        return n
 
     def _end_degradation(self, kind, ts):
         ev = self.degr.pop(kind)
