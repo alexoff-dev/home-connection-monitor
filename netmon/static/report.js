@@ -199,6 +199,11 @@
     return `<div class="kpi ${esc(k.verdict || '')}"><div class="name">${esc(k.name)}${btn}</div><div class="value">${esc(v)}<small>${k.value == null ? '' : esc(k.unit)}</small></div>${key ? benchBar(key, k.value) : ''}<div class="help">${esc(k.help)}</div></div>`;
   }
 
+  function usesHtml(list) {
+    const word = { good: 'Good', fair: 'Fair', poor: 'Poor' };
+    return `<div class="uses">${(list || []).map(u => `<div class="use ${esc(u.rating || '')}"><div>${esc(u.use)}</div><div class="r">${esc(word[u.rating] || 'no data')}</div><div class="muted small">${esc(u.why)}</div></div>`).join('')}</div>`;
+  }
+
   function networksCard(r) {
     const nets = (r.networks || []).filter(x => x.seconds >= 60), aps = r.access_points || [];
     if (nets.length < 2 && aps.length < 2) return '';
@@ -240,7 +245,7 @@
     </div>
     <div class="card"><h2>What's going on</h2><ul class="findings">${r.findings.map(f => `<li class="${f.level}"><b>${esc(f.title)}</b><div>${esc(f.text)}</div>${f.todo ? `<div class="todo">→ ${esc(f.todo)}</div>` : ''}</li>`).join('')}</ul></div>
     ${networksCard(r)}
-    <div class="card"><h2>Is it good enough for…</h2><div class="uses">${r.uses.map(u => `<div class="use ${esc(u.rating || '')}"><div>${esc(u.use)}</div><div class="r">${esc(u.rating || 'no data')}</div><div class="muted small">${esc(u.why)}</div></div>`).join('')}</div></div>
+    <div class="card"><h2>Is it good enough for…</h2>${usesHtml(r.uses)}</div>
     <div class="card"><h2>Key numbers ${ib('grade')}</h2><p class="muted small" style="margin-top:-4px">Tap <span class="ib static">i</span> on any number for what it means. The coloured bar is the benchmark: green good, amber OK, red poor; the marker is your result.</p><div class="grid k">${r.kpis.map(kpiTile).join('')}</div></div>
     <div class="card"><h2>Ping and outages over time ${ib('ping')}</h2><canvas class="chart" id="rc-lat"></canvas>
       ${legend([['Internet ping (median)', css('--s1')], ['Router ping', css('--s2')], ['Outage', css('--bad')]])}
@@ -364,7 +369,7 @@
     if (!el._resizeBound) { el._resizeBound = true; window.addEventListener('resize', () => { if (el.isConnected && el.offsetParent && el._draw) el._draw(); }); }
   }
 
-  window.NM = { esc, css, chart, legend, eventItem, groupedEvents, AREA, kpiTile, dur, dt, hhmm, ib, benchBar, verdictOf, G };
+  window.NM = { esc, css, chart, legend, eventItem, groupedEvents, usesHtml, AREA, kpiTile, dur, dt, hhmm, ib, benchBar, verdictOf, G };
   window.renderReport = renderReport;
   window.renderCompare = renderCompare;
 })();

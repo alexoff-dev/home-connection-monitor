@@ -198,3 +198,21 @@ class Fixes(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Uses(unittest.TestCase):
+    def test_reason_names_what_decided_the_rating(self):
+        from netmon import uses
+        st = {"med": 4, "jitter": 6, "loss": 0.3}
+        cards = {c["use"]: c for c in uses.rate(st, outages=1, blips=10, hours=1.0, call_mos=4.38)}
+        game = cards["Online gaming"]
+        self.assertEqual(game["rating"], "poor")
+        self.assertIn("hiccups", game["why"])          # the real reason, not just the good ping figures
+        browse = cards["Browsing and apps"]
+        self.assertEqual(browse["rating"], "fair")      # one outage doesn't make browsing poor
+        self.assertIn("1 outage", browse["why"])
+
+    def test_clean_hour_is_good(self):
+        from netmon import uses
+        cards = uses.rate({"med": 15, "jitter": 2, "loss": 0}, 0, 0, 2.0, {"down_mbps": 300}, 4.4)
+        self.assertEqual({c["rating"] for c in cards}, {"good"})
