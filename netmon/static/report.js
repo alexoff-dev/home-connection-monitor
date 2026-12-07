@@ -48,6 +48,7 @@
     access_point: { t: 'Access point (BSSID)', what: 'The unique ID of the router or mesh unit your device is connected to.', read: 'If it keeps changing, your device is switching between access points (roaming), which can cause short drops.' },
     web: { t: 'Web page load test', what: 'Every 30 seconds the tool opens a small test page and times each step: connect, secure handshake and server response.', read: 'Under 200 ms in total is good. Failures while ping works point to DNS, a firewall or provider problems.' },
     grade: { t: 'Session grade', what: 'An overall school-style grade for the session (A best, F worst), based on outages, packet loss, ping, jitter, DNS and Wi-Fi signal.', read: 'A or B: a good connection. C: noticeable problems. D or F: serious problems; read the findings for the cause.' },
+    window: { t: 'Time window', what: 'Choose how far back the Live tab looks: the last 5, 15 or 30 minutes, the last 1, 3, 6 or 24 hours, or the whole session.', read: 'The connection status, incidents, ping, jitter, packet loss, router ping, uptime, the ping chart and the incidents list all follow the window you pick. The big banner at the top always shows what is happening right now. An incident that started before the window but was still going on inside it is included.' },
     compare: { t: 'Second-by-second comparison', what: 'Both devices recorded every second. Each second is put in one bucket: both online, only one down, or both down.', read: '"Only Wi-Fi down" means the line and router were fine, so it is a Wi-Fi problem. "Both down" means the shared router or the provider.' },
   };
   const KEY_BY_NAME = { 'Uptime': 'uptime', 'Internet ping (median)': 'ping', 'Internet ping': 'ping', 'Ping spikes (95th percentile)': 'p95', 'Jitter': 'jitter', 'Packet loss': 'loss', 'Router ping': 'router_ping', 'Router packet loss': 'router_loss', 'DNS lookup time': 'dns', 'DNS lookup': 'dns', 'Wi-Fi signal (median)': 'wifi_signal', 'Wi-Fi signal': 'wifi_signal', 'Call quality (MOS)': 'mos', 'Download speed': 'download', 'Upload speed': 'upload', 'Bufferbloat': 'bufferbloat', 'Connection status': 'status' };
@@ -152,9 +153,43 @@
   function eventItem(e) {
     const when = e.kind === 'roam' || e.kind === 'channel_change' || e.kind === 'ip_change' || e.kind === 'network_change' || e.kind === 'speedtest'
       ? dt(e.start) : dt(e.start) + ' · ' + (e.ongoing ? '<span class="pill live">ongoing ' + dur(e.duration) + '</span>' : dur(e.duration));
-    return `<li class="${esc(e.severity)}"><span class="sev"></span><div><div class="t">${esc(e.title)}</div>
+    const tag = e.net_kind === 'hotspot' && e.area !== 'other' ? ' <span class="pill net">phone hotspot</span>' : '';
+    return `<li class="${esc(e.severity)}"><span class="sev"></span><div><div class="t">${esc(e.title)}${tag}</div>
       <div class="meta">${when}</div>${e.what ? `<div class="what">${esc(e.what)}</div>` : ''}
       ${e.todo ? `<div class="todo"><b>What to do:</b> ${esc(e.todo)}</div>` : ''}</div></li>`;
+  }
+
+  const AREA = {
+    device: ['Wi-Fi / this device', 'Between this device and your router: the Wi-Fi link, its signal, or this computer\'s network adapter.'],
+    home: ['Router / home network', 'Your router, modem or home network itself.'],
+    provider: ['Provider', 'Your router was fine; the problem was at your internet provider or beyond.'],
+    hotspot: ['Phone hotspot', 'While this device used your phone\'s mobile data. Not your home internet.'],
+    other: ['Notes', 'Harmless events: brief changes, sleep, speed tests, network switches.'],
+  };
+  const AREA_ORDER = ['device', 'home', 'provider', 'hotspot', 'other'];
+
+  /* Incidents grouped by where the problem was, with repeats of the same problem folded into one entry.
+     `open` is a Set of group keys the reader expanded, so a refresh doesn't fold them back. */
+  function groupedEvents(evs, open) {
+    open = open || new Set();
+    const byArea = {};
+    evs.forEach(e => { (byArea[e.area || 'other'] = byArea[e.area || 'other'] || []).push(e); });
+    return AREA_ORDER.filter(a => byArea[a]).map(a => {
+      const list = byArea[a], groups = new Map();
+      list.forEach(e => { const k = a + '|' + e.title; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(e); });
+      const offline = list.filter(e => e.kind === 'outage').reduce((s, e) => s + (e.duration || 0), 0);
+      const items = Array.from(groups.entries()).map(([k, g]) => {
+        if (g.length === 1) return eventItem(g[0]);
+        const e = g[0], total = g.reduce((s, x) => s + (x.duration || 0), 0), live = g.some(x => x.ongoing);
+        const timed = !['roam', 'channel_change', 'ip_change', 'network_change', 'speedtest'].includes(e.kind);
+        return `<li class="${esc(e.severity)} grp"><span class="sev"></span><div><div class="t">${esc(e.title)} <span class="pill">×${g.length}</span>${live ? ' <span class="pill live">ongoing</span>' : ''}</div>
+          <div class="meta">latest ${dt(e.start)}${timed ? ' · ' + dur(total) + ' in total' : ''} · first ${dt(g[g.length - 1].start)}</div>
+          ${e.what ? `<div class="what">${esc(e.what)}</div>` : ''}${e.todo ? `<div class="todo"><b>What to do:</b> ${esc(e.todo)}</div>` : ''}
+          <details data-k="${esc(k)}"${open.has(k) ? ' open' : ''}><summary class="muted small">Show all ${g.length} times</summary>
+          <ul class="times">${g.map(x => `<li>${dt(x.start)}${timed ? ' · ' + (x.ongoing ? 'ongoing ' : '') + dur(x.duration) : ''}</li>`).join('')}</ul></details></div></li>`;
+      }).join('');
+      return `<li class="area-head" title="${esc(AREA[a][1])}"><b>${esc(AREA[a][0])}</b> <span class="muted small">${list.length} item(s)${offline ? ' · ' + dur(offline) + ' offline' : ''} · ${esc(AREA[a][1])}</span></li>` + items;
+    }).join('');
   }
 
   function kpiTile(k) {
@@ -162,6 +197,28 @@
     const key = k.key || KEY_BY_NAME[k.name];
     const btn = key && G[key] ? `<button type="button" class="ib" data-g="${key}" data-v="${k.value == null ? '' : esc(k.value)}" aria-label="Explain">i</button>` : '';
     return `<div class="kpi ${esc(k.verdict || '')}"><div class="name">${esc(k.name)}${btn}</div><div class="value">${esc(v)}<small>${k.value == null ? '' : esc(k.unit)}</small></div>${key ? benchBar(key, k.value) : ''}<div class="help">${esc(k.help)}</div></div>`;
+  }
+
+  function networksCard(r) {
+    const nets = (r.networks || []).filter(x => x.seconds >= 60), aps = r.access_points || [];
+    if (nets.length < 2 && aps.length < 2) return '';
+    const pctc = (v, g, f) => v == null ? '' : v >= g ? 'good' : v >= f ? 'fair' : 'poor';
+    const low = (v, g, f) => v == null ? '' : v <= g ? 'good' : v <= f ? 'fair' : 'poor';
+    let h = '<div class="card"><h2>Networks used</h2>';
+    if (nets.length > 1) {
+      h += `<p class="muted small" style="margin-top:-4px">Each network on its own, so drops on the phone's mobile data are not mixed with your home internet. "Wi-Fi drops" is how many seconds per hour this device could not even reach its router (or phone).</p>
+      <div class="tablewrap"><table class="list"><tr><th>Network</th><th>Time</th><th>Uptime</th><th>Outages</th><th>Brief hiccups</th><th>Wi-Fi drops</th><th>Ping</th><th>Loss</th></tr>
+      ${nets.map(x => `<tr><td><b>${esc(x.label)}</b>${x.times > 1 ? `<div class="muted small">${x.times} separate times</div>` : ''}</td><td class="num">${dur(x.seconds)}</td>
+        <td class="num ${pctc(x.uptime, 99.9, 99)}">${x.uptime}%</td><td class="num">${x.outages} (${dur(x.downtime)})</td><td class="num">${x.blips}</td>
+        <td class="num ${low(x.link_drop_s_per_h, 5, 20)}">${x.link_drop_s_per_h ?? '–'} s/h</td><td class="num">${x.med ?? '–'} ms</td><td class="num ${low(x.loss, 0.5, 2)}">${x.loss ?? '–'}%</td></tr>`).join('')}</table></div>`;
+    }
+    if (aps.length > 1) {
+      h += `<h3 style="margin-top:14px">Wi-Fi access points ${ib('access_point')}</h3><p class="muted small" style="margin-top:-2px">Your router and any mesh unit or extender each have their own address. One with many more drops is placed too far away or has a weak signal.</p>
+      <div class="tablewrap"><table class="list"><tr><th>Access point</th><th>Time connected</th><th>Signal</th><th>Wi-Fi drops</th></tr>
+      ${aps.map(x => `<tr><td><b>${esc(x.bssid)}</b><div class="muted small">${esc(x.ssid || '')} · ${esc(x.band || '')}</div></td><td class="num">${dur(x.seconds)}</td>
+        <td class="num ${x.rssi_med == null ? '' : x.rssi_med >= -65 ? 'good' : x.rssi_med >= -70 ? 'fair' : 'poor'}">${x.rssi_med ?? '–'} dBm</td><td class="num ${low(x.link_drop_s_per_h, 5, 20)}">${x.link_drop_s_per_h} s/h</td></tr>`).join('')}</table></div>`;
+    }
+    return h + '</div>';
   }
 
   function renderReport(el, r, opts) {
@@ -182,12 +239,13 @@
         <button class="btn small" onclick="window.print()">Print / PDF</button></div>`}
     </div>
     <div class="card"><h2>What's going on</h2><ul class="findings">${r.findings.map(f => `<li class="${f.level}"><b>${esc(f.title)}</b><div>${esc(f.text)}</div>${f.todo ? `<div class="todo">→ ${esc(f.todo)}</div>` : ''}</li>`).join('')}</ul></div>
+    ${networksCard(r)}
     <div class="card"><h2>Is it good enough for…</h2><div class="uses">${r.uses.map(u => `<div class="use ${esc(u.rating || '')}"><div>${esc(u.use)}</div><div class="r">${esc(u.rating || 'no data')}</div><div class="muted small">${esc(u.why)}</div></div>`).join('')}</div></div>
     <div class="card"><h2>Key numbers ${ib('grade')}</h2><p class="muted small" style="margin-top:-4px">Tap <span class="ib static">i</span> on any number for what it means. The coloured bar is the benchmark: green good, amber OK, red poor; the marker is your result.</p><div class="grid k">${r.kpis.map(kpiTile).join('')}</div></div>
     <div class="card"><h2>Ping and outages over time ${ib('ping')}</h2><canvas class="chart" id="rc-lat"></canvas>
       ${legend([['Internet ping (median)', css('--s1')], ['Router ping', css('--s2')], ['Outage', css('--bad')]])}
       <h3 style="margin-top:14px">Packet loss ${ib('loss')}</h3><canvas class="chart" id="rc-loss" style="height:120px"></canvas></div>
-    <div class="card"><h2>Incidents (${crit.length})</h2>${crit.length ? `<ul class="events">${crit.map(eventItem).join('')}</ul>` : '<p class="muted">No problems recorded. 🎉</p>'}
+    <div class="card"><h2>Incidents (${crit.length})</h2>${crit.length ? `<p class="muted small" style="margin-top:-4px">Grouped by where the problem was. Repeats of the same problem are folded into one line; open it to see every time.</p><ul class="events">${groupedEvents(crit)}</ul>` : '<p class="muted">No problems recorded. 🎉</p>'}
       ${other.length ? `<details style="margin-top:8px"><summary class="muted">Other events (${other.length}): brief hiccups, access point switches, sleep…</summary><ul class="events">${other.map(eventItem).join('')}</ul></details>` : ''}</div>`;
     if (wifi) {
       html += `<div class="card"><h2>Wi-Fi</h2><div class="grid two"><dl class="kv">
@@ -306,7 +364,7 @@
     if (!el._resizeBound) { el._resizeBound = true; window.addEventListener('resize', () => { if (el.isConnected && el.offsetParent && el._draw) el._draw(); }); }
   }
 
-  window.NM = { esc, css, chart, legend, eventItem, kpiTile, dur, dt, hhmm, ib, benchBar, verdictOf, G };
+  window.NM = { esc, css, chart, legend, eventItem, groupedEvents, AREA, kpiTile, dur, dt, hhmm, ib, benchBar, verdictOf, G };
   window.renderReport = renderReport;
   window.renderCompare = renderCompare;
 })();

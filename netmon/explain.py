@@ -24,6 +24,8 @@ def internet_loss_frac(v):
 def connection_label(net):
     """'Wi-Fi HomeNet', 'Ethernet' or 'Wi-Fi': used in session names, file names and comparisons."""
     kind = (net or {}).get("iface_type")
+    if (net or {}).get("net_kind") == "hotspot" or str((net or {}).get("gateway") or "").startswith("172.20.10."):
+        return f"Phone hotspot ({net['ssid']})" if net.get("ssid") else "Phone hotspot"
     if kind == "wifi":
         return f"Wi-Fi {net['ssid']}" if net.get("ssid") else "Wi-Fi"
     if kind == "ethernet":
@@ -170,8 +172,32 @@ def _link_word(ev):
         else "network connection"
 
 
+HOTSPOT_TITLES = {
+    ("outage", "local"): "This device lost the phone hotspot's Wi-Fi",
+    ("outage", "router"): "Lost contact with the phone hotspot",
+    ("outage", "*"): "Your phone's mobile data connection dropped",
+    ("packet_loss", "local"): "Packet loss between this device and the phone",
+    ("packet_loss", "*"): "Packet loss on the mobile network",
+    ("high_latency", "local"): "Slow responses between this device and the phone",
+    ("high_latency", "*"): "Slow responses (high ping) on the mobile network",
+}
+
+
+def _hotspot_title(ev):
+    k, c = ev.get("kind"), ev.get("cause")
+    base = "outage" if k in ("outage", "blip") else k
+    t = HOTSPOT_TITLES.get((base, c)) or HOTSPOT_TITLES.get((base, "*"))
+    if t and k == "blip":
+        return "Brief drop: " + t[0].lower() + t[1:]
+    return t
+
+
 def title(ev):
     k, c = ev.get("kind"), ev.get("cause")
+    if ev.get("net_kind") == "hotspot":
+        t = _hotspot_title(ev)
+        if t:
+            return t
     wifi = ev.get("iface_type") == "wifi"
     v = ev.get("values") or {}
     if k in ("outage", "blip"):
@@ -202,8 +228,12 @@ def title(ev):
     if k == "channel_change":
         return "Wi-Fi channel changed"
     if k == "ip_change":
-        return "Your public IP address changed"
+        return ("Your public IP address changed (you switched networks)" if v.get("after_switch")
+                else "Your public IP address changed")
     if k == "network_change":
+        if v.get("what") == "network":
+            return (f"Switched to your phone's hotspot ({v.get('ssid_to')})" if v.get("kind_to") == "hotspot"
+                    and v.get("ssid_to") else f"Switched to {v.get('to')}")
         return "Your network setup changed"
     if k == "sleep":
         return "This device was asleep (not monitoring)"
@@ -216,6 +246,46 @@ def title(ev):
 
 def explanation(ev):
     """(what happened, what to do) in plain language."""
+    what, todo = _explanation(ev)
+    if ev.get("net_kind") == "hotspot":
+        what, todo = _hotspot_explanation(ev, what, todo)
+    return what, todo
+
+
+def _hotspot_explanation(ev, what, todo):
+    """On a phone hotspot the 'router' is the phone and the 'provider' is the mobile network."""
+    k, c = ev.get("kind"), ev.get("cause")
+    dur = (ev.get("end") or time.time()) - (ev.get("start") or time.time())
+    d = fmt_dur(max(dur, 1))
+    note = " This happened while you were on the phone's hotspot, not on your home internet."
+    if k in ("outage", "blip"):
+        if c == "local":
+            what = f"For {d} this device lost the Wi-Fi link to the phone's hotspot."
+            todo = "Keep the phone closer to the computer and plugged in; phones may switch the hotspot off to save power."
+        elif c == "router":
+            what = f"For {d} this device was still connected to the hotspot but the phone did not answer."
+            todo = ("The phone's hotspot paused or the Wi-Fi link to it was poor. Keep the phone close by, "
+                    "unlocked or charging, and avoid putting it in a pocket or bag.")
+        else:
+            what = (f"For {d} the phone answered, but its mobile data connection (4G/5G) could not reach the "
+                    "internet. Mobile coverage dropped.")
+            todo = "Move the phone near a window or to a spot with more signal bars. This was not your home internet."
+        if k == "blip":
+            what = f"A {d} hiccup on the phone hotspot. " + what.split(". ", 1)[-1]
+            todo = "Short hiccups on mobile data are common and usually harmless."
+        return what, todo
+    if k in ("packet_loss", "high_latency", "jitter"):
+        if c == "local":
+            return what.replace("your router", "the phone").replace("Wi-Fi / home network", "hotspot link"), \
+                "Keep the phone closer to the computer."
+        what = (what.replace("while your router answered every time", "while the phone answered every time")
+                .replace("beyond your router", "beyond the phone").replace("on the provider's side", "on the mobile network")
+                .replace("This is congestion at your provider or further out.", "The mobile network is busy."))
+        return what + note, "Mobile networks vary with signal and how busy the cell is. Try another spot for the phone."
+    return what, todo
+
+
+def _explanation(ev):
     k, c = ev.get("kind"), ev.get("cause")
     wifi = ev.get("iface_type") == "wifi"
     v = ev.get("values") or {}
@@ -281,7 +351,7 @@ def explanation(ev):
             what += (" Afterwards your public IP address was different, which means your router had to "
                      "reconnect to the provider.")
     elif k == "dns":
-        servers = ", ".join(v.get("servers") or []) or "your DNS server"
+        servers = ", ".join(x for x in (v.get("servers") or []) if x != "system") or "your DNS server"
         what = (f"The connection itself worked, but {servers} stopped answering name lookups, so websites and "
                 "apps could not find their servers.")
         if c == "dns_system" and v.get("public_ok"):
@@ -336,11 +406,20 @@ def explanation(ev):
         what = (f"Your router moved Wi-Fi from channel {v.get('from')} to {v.get('to')}. Routers do this to avoid "
                 "interference; connected devices may pause for a moment.")
         todo = "Frequent changes mean a crowded area: pick a fixed, less crowded channel in the router settings."
+    elif k == "ip_change" and v.get("after_switch"):
+        what = (f"Your public internet address changed from {v.get('from')} to {v.get('to')} because this device "
+                "moved to another network. This is expected.")
     elif k == "ip_change":
         what = (f"Your public internet address changed from {v.get('from')} to {v.get('to')}. "
                 + ("This happened right after an outage, which means your router had to reconnect to the provider."
                    if v.get("after_outage") else "Providers do this from time to time; it can cause a short drop."))
         todo = "Occasional changes are normal. Several a day point to an unstable line: tell your provider."
+    elif k == "network_change" and v.get("what") == "network":
+        what = f"This device moved from {v.get('from')} to {v.get('to')}."
+        if v.get("kind_to") == "hotspot":
+            what += (" Drops and slowdowns while on the hotspot belong to the mobile network, so the report shows "
+                     "them separately from your home connection.")
+        todo = ""
     elif k == "network_change":
         what = f"The network {v.get('what')} changed from {v.get('from')} to {v.get('to')}."
         todo = "Expected if you switched networks or plugged in a cable."
@@ -351,7 +430,7 @@ def explanation(ev):
                 "stop this computer from sleeping while a session runs.")
     elif k == "speedtest":
         if v.get("down_mbps") is None:
-            what = "The speed test could not reach the test server."
+            what = speed_error(v.get("error") or "; ".join(v.get("errors") or []))
         else:
             what = (f"Download {v.get('down_mbps')} Mbps, upload {v.get('up_mbps')} Mbps. Ping went from "
                     f"{v.get('idle_ms')} ms (idle) to {v.get('down_loaded_ms')} ms while downloading and "
@@ -362,6 +441,39 @@ def explanation(ev):
     return what, todo
 
 
+AREAS = ("device", "home", "provider", "hotspot", "other")
+
+
+def area(ev):
+    """Where the problem was, for grouping incidents: 'device' (this device and its Wi-Fi link), 'home'
+    (router, modem, home network), 'provider' (your internet provider and beyond), 'hotspot' (while on a
+    phone hotspot) or 'other' (notes such as sleep, speed tests and network switches)."""
+    k, c = ev.get("kind"), ev.get("cause")
+    wifi = ev.get("iface_type") == "wifi"
+    v = ev.get("values") or {}
+    if k in ("sleep", "speedtest", "network_change"):
+        return "other"
+    if ev.get("net_kind") == "hotspot":
+        return "hotspot"
+    if k in ("weak_signal", "roam", "channel_change"):
+        return "device"
+    if k in ("outage", "blip"):
+        if c == "local" or (c == "router" and wifi):
+            return "device"     # couldn't reach the router over Wi-Fi: the wireless link (see explanation)
+        if c in ("router", "modem"):
+            return "home"
+        return "provider"
+    if k in ("packet_loss", "high_latency", "jitter"):
+        return ("device" if wifi else "home") if c == "local" else "provider"
+    if k == "dns":
+        servers = v.get("servers") or []
+        private = servers and all(s.startswith(("192.168.", "10.", "172.")) for s in servers)
+        return "home" if c == "dns_system" and private else "provider"
+    if k == "ip_change":
+        return "other" if v.get("after_switch") else "provider"
+    return "other"
+
+
 def event_view(ev):
     what, todo = explanation(ev)
     end = ev.get("end")
@@ -370,7 +482,8 @@ def event_view(ev):
         "start": ev.get("start"), "end": end, "ongoing": end is None,
         "duration": round(((end or time.time()) - ev["start"]), 1) if ev.get("start") else None,
         "title": title(ev), "what": what, "todo": todo, "values": ev.get("values"),
-        "context": ev.get("context"),
+        "context": ev.get("context"), "net_kind": ev.get("net_kind"), "network": ev.get("network"),
+        "area": area(ev),
     }
 
 
@@ -387,6 +500,8 @@ def current_state(mon, ticks):
                 "detail": "Finding your router and the route to the internet.", "level": "idle", "links": []}
     recent = ticks[-5:]
     last = recent[-1]
+    hotspot = mon.net.get("net_kind") == "hotspot"
+    age = time.time() - (getattr(mon, "last_tick_wall", None) or time.time())
     v = last[3]
     status = last[1]
     iface = mon.net.get("iface_type")
@@ -411,25 +526,43 @@ def current_state(mon, ticks):
     local_state = "ok" if last[2] and not (iface == "wifi" and w.get("connected") is False) else "bad"
     if local_state == "ok" and iface == "wifi" and w.get("rssi") is not None and w["rssi"] < -72:
         local_state = "warn"
+    # Provider routers answer pings only when they have nothing better to do, so a few missed replies from
+    # them are normal. While the internet itself answers, the provider link is working: judge it by the last
+    # 30 seconds and only call it struggling when it misses most of them.
+    isp_state = "unknown"
+    if "isp" in tg:
+        isp_vals = [t[3].get("isp") for t in ticks[-30:]]
+        isp_ok = sum(x is not None for x in isp_vals) / max(1, len(isp_vals))
+        isp_state = link_state("isp") if inet_state != "ok" else ("ok" if isp_ok >= 0.5 or v.get("isp") is not None
+                                                                   else "warn")
+    elif inet_state == "ok":
+        isp_state = "ok"
     links = [
         {"key": "device", "label": "This device", "state": "ok", "value": mon.device},
         {"key": "link", "label": "Wi-Fi" if iface == "wifi" else "Cable" if iface == "ethernet" else "Network",
          "state": local_state,
          "value": (f"{w.get('rssi'):.0f} dBm" if iface == "wifi" and w.get("rssi") is not None else
                    ("connected" if local_state != "bad" else "disconnected"))},
-        {"key": "gw", "label": "Router", "state": link_state("gw"),
+        {"key": "gw", "label": "Phone" if hotspot else "Router", "state": link_state("gw"),
          "value": f"{v['gw']:.0f} ms" if v.get("gw") is not None else ("not testable" if "gw" not in tg else "no reply")},
     ]
     if "modem" in tg:
         links.append({"key": "modem", "label": "Modem", "state": link_state("modem"),
                       "value": f"{v['modem']:.0f} ms" if v.get("modem") is not None else "no reply"})
-    links.append({"key": "isp", "label": "Provider", "state": link_state("isp") if "isp" in tg else
-                  ("ok" if inet_state == "ok" else "unknown"),
+    links.append({"key": "isp", "label": "Mobile network" if hotspot else "Provider", "state": isp_state,
                   "value": f"{v['isp']:.0f} ms" if v.get("isp") is not None else ("" if "isp" not in tg else "no reply")})
     links.append({"key": "internet", "label": "Internet", "state": inet_state,
                   "value": f"{inet_vals[-1]:.0f} ms" if inet_vals[-1] is not None else "no reply"})
     links.append({"key": "dns", "label": "DNS", "state": dns_state, "value": ""})
 
+    if age > 10 and mon.running:
+        # Nothing was measured for a while (the program is stuck or overloaded). Say so, instead of showing
+        # an old "Connected" as if it were current.
+        return {"status": "stalled", "level": "warn", "headline": "Measurements paused",
+                "detail": f"No new measurement for {fmt_dur(age)}. The computer may be very busy, or the monitor "
+                          "hit an error and is restarting. The figures below are from before the pause.",
+                "todo": "If this lasts more than a minute, stop and start the session, or restart the program.",
+                "links": links}
     if status == "waking":
         return {"status": status, "level": "warn", "headline": "Reconnecting after sleep…",
                 "detail": "This device just woke up and is reconnecting. This is not counted as an outage.",
@@ -492,3 +625,67 @@ def health(stats, level):
     if score >= 70:
         return {"score": score, "label": "Degraded", "level": "fair"}
     return {"score": score, "label": "Poor", "level": "poor"}
+
+
+def _n(count, one, many=None):
+    return f"{count} {one if count == 1 else (many or one + 's')}"
+
+
+def window_sentence(win):
+    """One plain sentence for the Live tab's time-window summary."""
+    c, st = win.get("counts") or {}, win.get("stats") or {}
+    if not st:
+        return "Nothing measured in this time window yet."
+    span = fmt_dur(win["end"] - win["start"])
+    head = ("Whole session" if not win.get("seconds") else
+            f"The session has only run for {span}, so this covers all of it" if win.get("partial") else
+            win["label"][0].upper() + win["label"][1:])
+    parts = []
+    if c.get("outage"):
+        hot = c.get("hotspot_outages") or 0
+        parts.append(f"{_n(c['outage'], 'outage')} ({fmt_dur(win.get('downtime'))} offline"
+                     + (f", {hot} of them on the phone hotspot)" if hot else ")"))
+    if c.get("slowdowns"):
+        parts.append(_n(c["slowdowns"], "slowdown"))
+    if c.get("dns"):
+        parts.append(_n(c["dns"], "DNS failure"))
+    if c.get("other_warnings"):
+        parts.append(_n(c["other_warnings"], "other warning"))
+    problems = ("no problems" if not parts else
+                ", ".join(parts[:-1]) + (" and " if len(parts) > 1 else "") + parts[-1])
+    extra = f", plus {_n(c['blips'], 'brief hiccup')} of 1-2 s" if c.get("blips") else ""
+    figures = []
+    if win.get("uptime_pct") is not None:
+        figures.append(f"online {win['uptime_pct']:g}% of the time")
+    if st.get("med") is not None:
+        figures.append(f"typical ping {st['med']:.0f} ms")
+    if st.get("loss") is not None:
+        figures.append(f"{_pct(st['loss'])} packet loss")
+    return f"{head}: {problems}{extra}. " + (", ".join(figures)[:1].upper() + ", ".join(figures)[1:] + "."
+                                             if figures else "")
+
+
+def speed_error(raw):
+    """Turn a speed test failure (a Python/network error text) into words a non-specialist can act on."""
+    t = (raw or "").lower()
+    if not t:
+        return "The speed test could not reach the test server (speed.cloudflare.com)."
+    if "getaddrinfo" in t or "name or service" in t or "nodename" in t or "name resolution" in t:
+        return ("The speed test could not look up the test server's name. Either the internet was down or name "
+                "lookups (DNS) failed at that moment.")
+    if "timed out" in t or "timeout" in t:
+        return ("The test server did not answer in time. The connection was too slow or dropped during the test; "
+                "try again in a minute.")
+    if "certificate" in t or "ssl" in t:
+        return ("A secure connection to the test server could not be made. Antivirus software or a company "
+                "network that inspects traffic can block it.")
+    if "429" in t or "too many" in t:
+        return "The test server refused because too many tests were run recently. Try again in a few minutes."
+    if "403" in t or "forbidden" in t:
+        return "The test server refused the test (blocked by a firewall, VPN or the server itself)."
+    if "refused" in t or "reset" in t or "aborted" in t:
+        return ("The connection to the test server was cut during the test. This can happen on an unstable line, "
+                "or when a VPN or firewall interferes.")
+    if "unreachable" in t:
+        return "The test server could not be reached: no internet connection at that moment."
+    return f"The speed test failed ({raw.strip()[:120]})."

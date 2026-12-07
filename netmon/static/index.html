@@ -42,13 +42,17 @@
 
     <div class="banner idle" id="banner"><h1 id="b-head">Not monitoring</h1><div id="b-detail">Press Start to begin a session.</div><div class="todo hidden" id="b-todo"></div></div>
 
+    <div class="card hidden" id="win-card">
+      <div class="win-head"><h2 style="margin:0">Time window <button type="button" class="ib" data-g="window">i</button></h2>
+        <div class="seg seg-wrap" id="win"><button data-w="300">5 min</button><button data-w="900">15 min</button><button data-w="1800">30 min</button><button data-w="3600">1 hour</button><button data-w="10800">3 h</button><button data-w="21600">6 h</button><button data-w="86400">24 h</button><button data-w="0">Session</button></div></div>
+      <p class="win-sum" id="win-sum"></p>
+    </div>
     <div class="grid k" id="kpis" style="margin-bottom:14px"></div>
     <div class="live-cols">
       <div>
     <div class="card" id="chain-card"><h2>Your connection, link by link <button type="button" class="ib" data-g="chain">i</button></h2><div class="chain" id="chain"></div>
       <p class="muted small" style="margin:8px 0 0">Every second the tool checks each link. When something breaks, the first red link is where the problem is.</p></div>
-    <div class="card"><div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><h2 style="margin:0;flex:1">Ping <button type="button" class="ib" data-g="ping">i</button></h2>
-      <div class="seg" id="range"><button data-r="900" class="on">15 min</button><button data-r="3600">1 hour</button></div></div>
+    <div class="card"><div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><h2 style="margin:0;flex:1">Ping <button type="button" class="ib" data-g="ping">i</button> <span class="muted small" id="c-live-sub"></span></h2></div>
       <canvas class="chart" id="c-live" style="margin-top:8px"></canvas><div id="c-live-legend"></div></div>
     <div class="card" id="tl-card"><h2>Outages over time <button type="button" class="ib" data-g="outage">i</button></h2>
       <p class="muted small" style="margin:-4px 0 8px">The whole session, one sliver per minute. Scroll sideways to go back in time; tap a moment for details.</p>
@@ -57,8 +61,10 @@
       <div class="muted small" id="tl-info" style="margin-top:6px;min-height:20px"></div></div>
       </div>
       <div>
-      <div class="card"><h2>Incidents <span class="pill" id="inc-count">0</span></h2>
+      <div class="card"><h2>Incidents <span class="pill" id="inc-count">0</span> <span class="muted small" id="inc-sub"></span></h2>
         <div class="seg" id="inc-filter" style="margin-bottom:6px"><button data-f="problems" class="on" title="Outages, slowdowns, packet loss, DNS and weak-signal warnings">Problems</button><button data-f="outage" title="Only full connection drops">Outages</button><button data-f="all" title="Problems plus harmless notes: brief 1-2 s hiccups, device sleep, Wi-Fi roaming or channel changes, speed tests">Everything</button></div>
+        <div class="seg seg-wrap" id="inc-area" style="margin-bottom:6px"><button data-a="all" class="on" title="Problems anywhere">Anywhere</button><button data-a="device" title="This device and its Wi-Fi link to the router: signal, Wi-Fi drops, the computer's network adapter">Wi-Fi / this device</button><button data-a="home" title="Your router, modem and home network (and the router's own DNS)">Router / home</button><button data-a="provider" title="Your internet provider and beyond: the router answered but the internet did not">Provider</button><button data-a="hotspot" class="hidden" title="While this device was on your phone's hotspot (mobile data)">Phone hotspot</button></div>
+        <div class="inc-view"><label><input type="checkbox" id="inc-group" checked> Group similar incidents</label></div>
         <div class="scrollbox"><ul class="events" id="events"><li class="muted" style="display:block">Nothing yet.</li></ul></div></div>
       <div class="card"><h2>Session so far</h2><dl class="kv" id="totals"></dl>
         <h3 style="margin-top:14px">Network</h3><dl class="kv" id="netinfo" style="margin-top:6px"></dl></div>

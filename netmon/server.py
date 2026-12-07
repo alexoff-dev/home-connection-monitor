@@ -10,7 +10,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from . import VERSION, compare, explain, report
+from . import VERSION, compare, explain, report, windows
 
 STATIC = os.path.join(os.path.dirname(__file__), "static")
 TYPES = {".html": "text/html; charset=utf-8", ".js": "application/javascript; charset=utf-8",
@@ -88,7 +88,7 @@ def make_handler(mon, store, token=None):
             if p == "/manifest.webmanifest":
                 return self._static("manifest.webmanifest")
             if p == "/api/live":
-                return self._send(200, mon.live())
+                return self._send(200, mon.live(windows.parse_window(qs.get("window", [None])[0])))
             if p == "/api/sessions":
                 rows = store.sessions()
                 for r in rows:

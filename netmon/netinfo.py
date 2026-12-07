@@ -373,6 +373,14 @@ def _wifi_win():
                            "802.11be": "Wi-Fi 7"}.get(v, v)
         elif k == "band":
             info["band"] = v.replace("Hz", " Hz").replace("  ", " ").replace("G Hz", "GHz").strip()
+        elif "rssi" in k and re.fullmatch(r"-\d{2,3}", v):
+            info["rssi_dbm"] = int(v)
+    # Newer Windows 11 builds print the real signal in dBm ("Rssi : -58"). Older ones only give a percentage,
+    # which Windows itself maps as 100% = -50 dBm or better, so the estimate can never read above -50 dBm.
+    if info.get("rssi_dbm") is not None:
+        info["rssi"] = float(info.pop("rssi_dbm"))
+    elif info.get("rssi") is not None:
+        info["rssi_estimated"] = True
     info["connected"] = state.startswith("connected") or ("bssid" in info and "quality" in info)
     if info.get("band"):
         b = info["band"].lower()

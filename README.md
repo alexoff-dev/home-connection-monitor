@@ -79,6 +79,16 @@ The comparison lines up both sessions second by second:
 
 You get a headline ("Your Wi-Fi is the main problem: 5 of 6 drops happened only on Wi-Fi"), side-by-side numbers, a combined chart, and every drop listed with who saw it. Download it as a single HTML file to keep or send to your provider.
 
+## Live tab: time windows and grouped incidents
+
+Pick how far back the Live tab looks: **5, 15 or 30 minutes, 1, 3, 6 or 24 hours, or the whole session**. The status, incident counts, ping, jitter, packet loss, uptime, the ping chart and the incidents list all follow the window, with a one-line summary such as "Last 1 hour: 2 outages (11 seconds offline). Online 99.69% of the time". The banner at the top always shows the situation right now.
+
+Incidents are **grouped by where the problem was** (Wi-Fi / this device, router / home network, provider, phone hotspot), and repeats of the same problem are folded into one line ("Lost contact with the router over Wi-Fi ×9, 36 s in total") that opens to show every time. Buttons filter by place as well as by kind.
+
+## Phone hotspot
+
+If you sometimes move a laptop to your phone's hotspot, the monitor notices (iPhone hotspots always use the 172.20.10.x address range, and phone names are recognised too), starts testing the new route, and labels everything that happens there as **phone hotspot**: a drop becomes "Your phone's mobile data connection dropped", not "Your internet provider was down". Reports show a **Networks used** table with each network's uptime, outages, Wi-Fi drops, ping and loss side by side, and a per-access-point table that exposes a badly placed mesh unit or extender. Older sessions are split the same way from what they saved.
+
 ## Help on every number
 
 Every number in the dashboard and reports has an **ⓘ** button: what it is, how to read it, benchmark ranges (good / OK / poor) and typical values for fibre, cable, DSL, 4G and Wi-Fi. The coloured bar under each number shows where your result falls.
