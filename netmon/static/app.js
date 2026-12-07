@@ -109,6 +109,8 @@
     $('kpis').innerHTML = d.running ? tiles.join('') : '';
     $('win-card').classList.toggle('hidden', !d.running);
     $('win-sum').textContent = W.summary || '';
+    $('uses-card').classList.toggle('hidden', !(d.running && W.uses));
+    if (W.uses) { $('uses-live').innerHTML = NM.usesHtml(W.uses); $('uses-sub').textContent = '· ' + inWin; }
     document.querySelectorAll('#win button').forEach(b => b.classList.toggle('on', +b.dataset.w === win));
 
     // The chart follows the time window: every second up to 15 min, coarser steps beyond (server side).

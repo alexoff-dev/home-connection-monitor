@@ -5,7 +5,7 @@ aggregates straight from the database, so even a week-long Raspberry Pi session 
 hundreds of thousands of rows on every refresh."""
 import time
 
-from . import explain
+from . import explain, uses
 from .util import median
 
 # The buttons on the Live tab, in seconds. 0 = the whole session.
@@ -223,4 +223,10 @@ def summary(mon, ticks, now, seconds):
         "series": series,
     }
     out["summary"] = explain.window_sentence(out)
+    from .report import mos   # here, not at the top: report is the heavier module
+    last_speed = (mon.speed or {}).get("last") or None
+    if last_speed and (last_speed.get("error") or not last_speed.get("down_mbps")):
+        last_speed = None
+    out["uses"] = uses.rate(stats, counts["outage"], counts["blips"], measured / 3600.0, last_speed,
+                            mos(stats.get("med"), stats.get("jitter"), stats.get("loss")) if stats else None)
     return out

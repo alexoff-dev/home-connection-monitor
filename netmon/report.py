@@ -4,7 +4,7 @@ import json
 import time
 from collections import Counter, defaultdict
 
-from . import explain, networks
+from . import explain, networks, uses
 from .explain import fmt_dur, fmt_time, signal_words
 from .util import median, percentile
 
@@ -372,32 +372,7 @@ def _kpi(name, value, unit, verdict, help_text, digits=1):
 
 
 def _uses(st, outages, blips, monitored, speed, call_mos):
-    med, jit, loss = st.get("med"), st.get("jitter") or 0, st.get("loss") or 0
-    drops_per_h = (len(outages) + len(blips)) / max(monitored / 3600, 0.25)
-    down = speed.get("down_mbps") if speed else None
-
-    def worst(*vals):
-        order = ["good", "fair", "poor"]
-        vals = [v for v in vals if v]
-        return max(vals, key=order.index) if vals else None
-
-    drop_r = "good" if drops_per_h < 0.2 else "fair" if drops_per_h < 1.5 else "poor"
-    out = [
-        {"use": "Video calls (Zoom, Teams, FaceTime)",
-         "rating": worst(rate(call_mos, 4.0, 3.6, True), drop_r),
-         "why": f"Call quality score {call_mos}/5" + (f", {drops_per_h:.1f} drops per hour" if drops_per_h >= 0.2 else "")},
-        {"use": "Online gaming",
-         "rating": worst(rate(med, 40, 80), rate(jit, 8, 20), rate(loss, 0.3, 1.5), drop_r),
-         "why": f"Ping {med:.0f} ms, jitter {jit:.0f} ms, loss {loss:.1f}%" if med is not None else "No data"},
-        {"use": "Streaming video (Netflix, YouTube 4K)",
-         "rating": worst(rate(down, 25, 10, True) if down else None, "good" if drops_per_h < 1.5 else "fair"),
-         "why": (f"{down} Mbps download" if down else "Run a speed test to rate this") +
-                ("; short drops are hidden by buffering" if blips else "")},
-        {"use": "Browsing and apps",
-         "rating": worst(rate(med, 60, 150), drop_r if outages else "good"),
-         "why": f"{len(outages)} outage(s) during the session" if outages else "Responsive and stable"},
-    ]
-    return out
+    return uses.rate(st, len(outages), len(blips), monitored / 3600.0, speed, call_mos)
 
 
 def _findings(st, outages, blips, events, dns, wifi_sum, speed, hourly, net, targets, monitored, asleep, span,
