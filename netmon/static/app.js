@@ -2,7 +2,9 @@
 (function () {
   'use strict';
   const { esc, css, chart, legend, eventItem, dur, dt, kpiTile, verdictOf, hhmm } = window.NM;
-  let range = 900, incFilter = 'problems';
+  let incFilter = 'problems', incArea = 'all', incGroup = true, win = 3600;
+  const openGroups = new Set();
+  try { const w = localStorage.getItem('nm-window'); if (w != null && w !== '') win = +w; } catch (e) { /* private mode */ }
   const $ = id => document.getElementById(id);
   let live = null, tab = 'live', openSession = null, timer = null;
 
@@ -40,7 +42,7 @@
   // ---------------------------------------------------------------- live
   async function poll() {
     clearTimeout(timer);
-    try { live = await api('/api/live'); render(live); }
+    try { live = await api('/api/live?window=' + win); render(live); }
     catch (e) { $('b-head').textContent = 'Cannot reach the monitor'; $('banner').className = 'banner bad'; $('b-detail').textContent = 'The program on the monitoring device is not running, or this device lost the connection to it.'; $('dot').className = 'dot bad'; }
     timer = setTimeout(poll, document.hidden ? 5000 : 1000);
   }
@@ -77,53 +79,71 @@
     const c = d.current || {};
     $('chain-card').classList.toggle('hidden', !(c.links && c.links.length));
     $('chain').innerHTML = (c.links || []).map(l => `<div class="node ${l.state}"><div class="circle">${LINK_ICON[l.key] || ''}</div><div class="label">${esc(l.label)}</div><div class="val">${esc(l.value || '')}</div></div>`).join('');
-    const k1 = (d.kpi || {}).last_minute || {}, k5 = (d.kpi || {}).last_5min || {}, w = d.wifi || {};
-    const t = d.totals || {}, hc = d.health || {}, ic = d.incident_counts || {};
+    const W = d.window || {}, ws = W.stats || {}, w = d.wifi || {};
+    const t = d.totals || {}, hc = W.health || d.health || {}, ic = W.counts || {};
+    const wl = W.label || 'last hour', span = W.end && W.start ? W.end - W.start : 0;
+    const inWin = W.partial ? 'since the start (' + dur(span) + ')' : wl;
     const T = (key, name, value, unit, help, digits) => kpiTile({ key, name, unit, help,
       value: value == null ? null : +(+value).toFixed(digits == null ? 0 : digits), verdict: verdictOf(key, value) });
+    const other = ic.other_warnings || 0;
     let tiles = [
       `<div class="kpi status ${hc.level || ''}"><div class="name">Connection status<button type="button" class="ib" data-g="status" data-v="${hc.score ?? ''}">i</button></div>
-        <div class="value">${esc(hc.label || '–')}${hc.score != null ? `<small>${hc.score}/100</small>` : ''}</div>${NM.benchBar('status', hc.score)}<div class="help">last 5 minutes, all checks combined</div></div>`,
-      `<div class="kpi ${ic.outages ? 'poor' : ic.total ? 'fair' : 'good'}"><div class="name">Incidents<button type="button" class="ib" data-g="outage">i</button></div>
-        <div class="value">${ic.total ?? 0}</div><div class="sub">${ic.outages || 0} outage(s) · ${ic.slowdowns ?? ic.warnings ?? 0} slowdown(s) · ${ic.dns || 0} DNS${ic.warnings > (ic.slowdowns ?? ic.warnings) ? ' · ' + (ic.warnings - ic.slowdowns) + ' other warning(s)' : ''}</div><div class="help">${ic.blips || 0} brief hiccup(s) not counted</div></div>`,
-      T('ping', 'Internet ping', k1.med, 'ms', 'last minute, median'),
-      T('jitter', 'Jitter', k5.jitter, 'ms', 'ping variation, 5 min', 1),
-      T('loss', 'Packet loss', k5.loss, '%', 'last 5 minutes', 1),
-      T('router_ping', 'Router ping', k1.gw_med, 'ms', 'inside your home', 1),
-      T('dns', 'DNS lookup', d.kpi && d.kpi.dns_ms, 'ms', 'name → address'),
+        <div class="value">${esc(hc.label || '–')}${hc.score != null ? `<small>${hc.score}/100</small>` : ''}</div>${NM.benchBar('status', hc.score)}<div class="help">${esc(inWin)}, all checks combined</div></div>`,
+      `<div class="kpi ${ic.outage ? 'poor' : ic.problems ? 'fair' : 'good'}"><div class="name">Incidents<button type="button" class="ib" data-g="outage">i</button></div>
+        <div class="value">${ic.problems ?? 0}</div><div class="sub">${ic.outage || 0} outage(s) · ${ic.slowdowns || 0} slowdown(s) · ${ic.dns || 0} DNS${other ? ' · ' + other + ' other warning(s)' : ''}</div><div class="help">${esc(inWin)} · ${ic.blips || 0} brief hiccup(s) not counted</div></div>`,
+      T('ping', 'Internet ping', ws.med, 'ms', 'median, ' + inWin),
+      T('jitter', 'Jitter', ws.jitter, 'ms', 'ping variation, ' + inWin, 1),
+      T('loss', 'Packet loss', ws.loss, '%', inWin + (ws.unreliable && ws.unreliable.length ? ' · 1 unreliable test server ignored' : ''), 1),
+      T('router_ping', 'Router ping', ws.gw_med, 'ms', 'inside your home, ' + inWin, 1),
+      T('dns', 'DNS lookup', d.kpi && d.kpi.dns_ms, 'ms', 'name → address, last minute'),
     ];
-    if (d.network && d.network.iface_type === 'wifi') tiles.push(T('wifi_signal', 'Wi-Fi signal', w.rssi, 'dBm', w.band ? w.band + ' · ch ' + (w.channel || '?') : 'signal strength'));
-    tiles.push(T('uptime', 'Uptime', t.uptime_pct, '%', t.outages + ' outage(s), ' + dur(t.downtime) + ' offline', 2));
+    if (d.network && d.network.iface_type === 'wifi') tiles.push(T('wifi_signal', 'Wi-Fi signal', w.rssi, 'dBm', (w.rssi_estimated ? 'estimated from Windows % · ' : '') + (w.band ? w.band + ' · ch ' + (w.channel || '?') : 'signal strength, now')));
+    tiles.push(T('uptime', 'Uptime', W.uptime_pct, '%', (ic.outage || 0) + ' outage(s), ' + dur(W.downtime) + ' offline · ' + inWin, 2));
     $('kpis').innerHTML = d.running ? tiles.join('') : '';
+    $('win-card').classList.toggle('hidden', !d.running);
+    $('win-sum').textContent = W.summary || '';
+    document.querySelectorAll('#win button').forEach(b => b.classList.toggle('on', +b.dataset.w === win));
 
-    // 15 min: every second. 1 hour: 10-second steps (otherwise the line is too dense to read).
-    const hour = range > 900, step = hour ? 10 : 1;
-    const ser = hour ? (d.series_hour || []) : (d.series || []);
-    const now = d.now;
-    const bands = ser.filter(p => p[1] !== 'up' && p[1] !== 'waking').map(p => [p[0], p[0] + step, css('--bad-bg')]);
-    // Always show the full window so switching is visible even early in a session.
-    chart($('c-live'), { unit: 'ms', x0: now - range, x1: now, bands, series: [
+    // The chart follows the time window: every second up to 15 min, coarser steps beyond (server side).
+    const ser = W.series || [], step = W.step || 1;
+    const now = d.now, x0 = W.seconds ? now - W.seconds : (W.start || now - 900);
+    const bands = ser.filter(p => p[1] === 'down').map(p => [p[0], p[0] + step, css('--bad-bg')]);
+    chart($('c-live'), { unit: 'ms', x0, x1: now, bands, series: [
       { data: ser.map(p => [p[0], p[2]]), color: css('--s2'), width: 1.2, gap: step * 3 },
       { data: ser.map(p => [p[0], p[3]]), color: css('--s1'), gap: step * 3 }] });
+    $('c-live-sub').textContent = W.label ? '· ' + wl + (step > 1 ? ' (' + (step >= 60 ? step / 60 + '-minute' : step + '-second') + ' ' + (step > 10 ? 'averages' : 'medians') + ')' : '') : '';
     $('c-live-legend').innerHTML = legend([['Internet', css('--s1')], ['Router', css('--s2')], ['No connection', css('--bad')]]);
     $('tl-card').classList.toggle('hidden', !d.running);
     if (d.running) drawTimeline(d);
 
     const FILT = { problems: e => e.severity === 'critical' || e.severity === 'warning', outage: e => e.kind === 'outage', all: () => true };
     const LBL = { problems: 'Problems', outage: 'Outages', all: 'Everything' };
-    const cnt = d.event_counts || {};
-    const total = f => cnt[f] ?? (d.events || []).filter(FILT[f]).length;
+    const cnt = W.counts || d.event_counts || {};
+    const t0 = W.start || 0;
+    const inWindow = e => e.start <= now && (e.end == null ? now : e.end) >= t0;
+    const total = f => cnt[f] ?? (d.events || []).filter(inWindow).filter(FILT[f]).length;
     document.querySelectorAll('#inc-filter button').forEach(b => { b.textContent = `${LBL[b.dataset.f]} (${total(b.dataset.f)})`; });
-    const ev = (d.events || []).filter(FILT[incFilter]);
-    $('inc-count').textContent = total(incFilter);
-    const more = total(incFilter) - ev.length;
-    $('events').innerHTML = (ev.length ? ev.map(eventItem).join('') : '<li class="muted" style="display:block">Nothing here yet.</li>')
+    $('inc-sub').textContent = W.label ? '· ' + wl : '';
+    const inArea = e => incArea === 'all' || e.area === incArea;
+    const pool = (d.events || []).filter(inWindow).filter(FILT[incFilter]);
+    const ev = pool.filter(inArea);
+    // Area buttons: how many incidents of the chosen kind each place had in this window.
+    const areaN = a => a === 'all' ? pool.length : pool.filter(e => e.area === a).length;
+    const ALBL = { all: 'Anywhere', device: 'Wi-Fi / this device', home: 'Router / home', provider: 'Provider', hotspot: 'Phone hotspot' };
+    document.querySelectorAll('#inc-area button').forEach(b => {
+      b.textContent = `${ALBL[b.dataset.a]} (${areaN(b.dataset.a)})`;
+      if (b.dataset.a === 'hotspot') b.classList.toggle('hidden', !areaN('hotspot') && incArea !== 'hotspot');
+    });
+    $('inc-count').textContent = incArea === 'all' ? total(incFilter) : ev.length;
+    const more = incArea === 'all' ? total(incFilter) - ev.length : 0;
+    const body = incGroup ? NM.groupedEvents(ev, openGroups) : ev.map(eventItem).join('');
+    $('events').innerHTML = (ev.length ? body : `<li class="muted" style="display:block">${incArea !== 'all' ? 'Nothing of this kind here in the ' + esc(wl) + '.' : W.label ? 'Nothing in the ' + esc(wl) + '. Pick a longer time window above to see older incidents.' : 'Nothing here yet.'}</li>`)
       + (more > 0 ? `<li class="muted" style="display:block">${more} older item(s) not shown here. Stop the session to see every one in the report.</li>` : '');
     $('totals').innerHTML = d.running ? `<dt>Monitoring for</dt><dd>${dur(t.elapsed)}</dd><dt>Uptime</dt><dd>${t.uptime_pct ?? '–'}%</dd>
       <dt>Outages</dt><dd>${t.outages} (${dur(t.downtime)} offline)</dd><dt>Brief hiccups</dt><dd>${t.blips}</dd>
       ${t.asleep ? `<dt>Device asleep</dt><dd>${dur(t.asleep)} (not counted)</dd>` : ''}` : '<dt>Status</dt><dd>Not running</dd>';
     const n = d.network || {};
-    $('netinfo').innerHTML = `<dt>Connection</dt><dd>${esc(n.iface_type === 'wifi' ? 'Wi-Fi' : n.iface_type === 'ethernet' ? 'Cable' : '–')} ${n.iface_desc ? '(' + esc(n.iface_desc) + ')' : ''}</dd>
+    $('netinfo').innerHTML = `<dt>Connection</dt><dd>${esc(n.connection || (n.iface_type === 'wifi' ? 'Wi-Fi' : n.iface_type === 'ethernet' ? 'Cable' : '–'))} ${n.iface_desc ? '(' + esc(n.iface_desc) + ')' : ''}</dd>
       <dt>Provider</dt><dd>${esc(n.isp || '–')}</dd><dt>Public IP</dt><dd>${esc(n.public_ip || '–')}</dd>
       <dt>Router</dt><dd>${esc(n.gateway || '–')}</dd><dt>This device</dt><dd>${esc(n.local_ip || '–')}</dd>
       <dt>DNS</dt><dd>${esc((n.dns_servers || []).join(', ') || '–')}</dd>`;
@@ -173,9 +193,21 @@
       : row[2] ? `${row[2]} s offline.` : 'online the whole minute.') + (evs.length ? ' ' + evs.map(x => esc(x.title)).join(' · ') : '');
   });
 
-  document.querySelectorAll('#range button').forEach(b => b.onclick = () => {
-    range = +b.dataset.r; document.querySelectorAll('#range button').forEach(x => x.classList.toggle('on', x === b)); if (live) render(live);
+  document.querySelectorAll('#win button').forEach(b => b.onclick = () => {
+    win = +b.dataset.w;
+    try { localStorage.setItem('nm-window', String(win)); } catch (e) { /* private mode */ }
+    document.querySelectorAll('#win button').forEach(x => x.classList.toggle('on', x === b));
+    poll();
   });
+  document.querySelectorAll('#inc-area button').forEach(b => b.onclick = () => {
+    incArea = b.dataset.a; document.querySelectorAll('#inc-area button').forEach(x => x.classList.toggle('on', x === b)); if (live) render(live);
+  });
+  $('inc-group').onchange = () => { incGroup = $('inc-group').checked; if (live) render(live); };
+  // Remember which folded groups the reader opened, so the once-a-second refresh doesn't close them.
+  $('events').addEventListener('toggle', e => {
+    const k = e.target.dataset && e.target.dataset.k; if (!k) return;
+    if (e.target.open) openGroups.add(k); else openGroups.delete(k);
+  }, true);
   document.querySelectorAll('#inc-filter button').forEach(b => b.onclick = () => {
     incFilter = b.dataset.f; document.querySelectorAll('#inc-filter button').forEach(x => x.classList.toggle('on', x === b)); if (live) render(live);
   });
@@ -190,7 +222,7 @@
       if (p.phase === 'download' && p.mbps != null) $('sp-down').textContent = p.mbps;
       if (p.phase === 'upload' && p.mbps != null) $('sp-up').textContent = p.mbps;
     } else if (last.error) {
-      $('sp-status').textContent = 'Speed test failed: ' + last.error;
+      $('sp-status').textContent = 'Speed test failed. ' + last.error;
     } else if (last.ts) {
       $('sp-status').textContent = 'Last test ' + dt(last.ts) + (d.running ? '' : ' (start a session to save results in a report)');
       $('sp-down').textContent = last.down_mbps ?? '–'; $('sp-up').textContent = last.up_mbps ?? '–';

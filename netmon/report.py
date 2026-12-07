@@ -1,9 +1,10 @@
 """Builds the per-session report: grade, plain-language findings, KPIs, incidents and chart data."""
+import bisect
 import json
 import time
 from collections import Counter, defaultdict
 
-from . import explain
+from . import explain, networks
 from .explain import fmt_dur, fmt_time, signal_words
 from .util import median, percentile
 
@@ -93,6 +94,17 @@ def build(store, sid):
     end = s["ended"] or (ticks[-1][0] if ticks else time.time())
     span = max(0.0, end - start)
 
+    # Which network each moment was on (home Wi-Fi, phone hotspot...). Sessions recorded before this existed
+    # are rebuilt from their saved router changes and Wi-Fi names.
+    segs = [dict(x) for x in (meta.get("segments") or [])]
+    if segs:
+        for x in segs:
+            x["end"] = x.get("end") or end
+    else:
+        segs = networks.reconstruct(start, end, events, d["wifi"], net)
+    networks.tag_events(events, segs)
+    hotspot_used = any(x["kind"] == "hotspot" for x in segs)
+
     sleeps = [e for e in events if e["kind"] == "sleep"]
     asleep = sum((e["end"] or end) - e["start"] for e in sleeps)
     monitored = max(1.0, span - asleep)
@@ -107,7 +119,8 @@ def build(store, sid):
     for r in d["speed"]:
         extra = json.loads(r.get("detail") or "{}")
         busy.append((extra.get("started") or r["ts"] - 30, r["ts"] + 2))
-    up_ticks = [t for t in ticks if t[1] == "up" and not any(a <= t[0] <= b for a, b in busy)]
+    in_busy = _interval_test(busy)
+    up_ticks = [t for t in ticks if t[1] == "up" and not in_busy(t[0])]
     st = explain.window_stats(up_ticks, targets) if up_ticks else {}
     best = [explain.best_internet(t[3]) for t in up_ticks]
     best = [b for b in best if b is not None]
@@ -117,7 +130,8 @@ def build(store, sid):
     # ---------------- DNS / HTTP
     # DNS failures while the whole internet was down belong to the outage, not to DNS.
     down_iv = [(e["start"] - 6, (e["end"] or end) + 6) for e in outages + blips + sleeps]
-    dns_rows = [r for r in d["dns"] if not any(a <= r["ts"] <= b for a, b in down_iv)]
+    inside_down = _interval_test(down_iv)
+    dns_rows = [r for r in d["dns"] if not inside_down(r["ts"])]
     dsys = [r for r in dns_rows if r["role"] == "system"]
     dpub = [r for r in dns_rows if r["role"] == "public"]
     dsys_ok = [r["ms"] for r in dsys if r["ms"] is not None]
@@ -145,7 +159,8 @@ def build(store, sid):
     wifi_sum = None
     if wifi or wrows:
         wifi_sum = {
-            "ssid": next((w["ssid"] for w in reversed(wrows) if w["ssid"]), None),
+            # The network used most, not the last one seen (a session can end on the phone's hotspot).
+            "ssid": (Counter(w["ssid"] for w in wrows if w["ssid"]).most_common(1) or [[None]])[0][0],
             "rssi_med": round(median(rssi), 0) if rssi else None,
             "rssi_min": round(min(rssi), 0) if rssi else None,
             "rssi_max": round(max(rssi), 0) if rssi else None,
@@ -216,13 +231,15 @@ def build(store, sid):
                          {"A+": "good", "A": "good", "B": "fair"}.get(last_speed.get("grade"), "poor"),
                          f"Extra ping when the line is busy. Grade {last_speed.get('grade')}.", 0))
 
+    net_rows = _per_network(segs, ticks, events, targets, busy)
+    ap_rows = _per_access_point(d["wifi"], ticks, events, segs)
     uses = _uses(st, outages, blips, monitored, last_speed, call_mos)
     plan = store.get_setting("settings", {}) or {}
     findings = _findings(st, outages, blips, events, dns, wifi_sum, speed, hourly, net, targets, monitored,
-                         asleep, span, wifi, http, plan)
+                         asleep, span, wifi, http, plan, net_rows, ap_rows)
     score = _score(uptime, outages, blips, st, dns, wifi_sum, monitored)
     grade = "A" if score >= 90 else "B" if score >= 80 else "C" if score >= 65 else "D" if score >= 50 else "F"
-    headline, summary = _headline(grade, outages, blips, st, findings, monitored, downtime)
+    headline, summary = _headline(grade, outages, blips, st, findings, monitored, downtime, hotspot_used)
 
     incidents = [explain.event_view(e) for e in events if e["kind"] not in ("speedtest",)]
     return {
@@ -241,13 +258,111 @@ def build(store, sid):
         "uses": uses, "findings": findings, "kpis": kpis,
         "totals": {"uptime": round(uptime, 3) if uptime is not None else None, "downtime": round(downtime, 1),
                    "outages": len(outages), "blips": len(blips),
-                   "home_outages": sum(1 for e in outages if e["cause"] in HOME_CAUSES),
-                   "provider_outages": sum(1 for e in outages if e["cause"] in PROVIDER_CAUSES),
+                   "home_outages": sum(1 for e in outages if e["cause"] in HOME_CAUSES
+                                       and e.get("net_kind") != "hotspot"),
+                   "provider_outages": sum(1 for e in outages if e["cause"] in PROVIDER_CAUSES
+                                           and e.get("net_kind") != "hotspot"),
+                   "hotspot_outages": sum(1 for e in outages if e.get("net_kind") == "hotspot"),
                    "dns_failures": sum(1 for e in events if e["kind"] == "dns")},
         "stats": st, "dns": dns, "http": http, "wifi": wifi_sum, "speedtests": speed, "hourly": hourly,
+        "networks": net_rows, "access_points": ap_rows,
+        "segments": [{k: x.get(k) for k in ("start", "end", "kind", "label")} for x in segs],
         "incidents": incidents, "series": _series(ticks, events),
         "generated": time.time(), "generated_text": fmt_time(time.time(), True),
     }
+
+
+def _interval_test(intervals):
+    """A fast "is this moment inside any of these intervals?" test (merged, sorted, binary search).
+    Checking every DNS row against every outage made long reports take half a minute to open."""
+    merged = []
+    for a, b in sorted(intervals):
+        if merged and a <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], b)
+        else:
+            merged.append([a, b])
+    starts = [m[0] for m in merged]
+
+    def inside(ts):
+        i = bisect.bisect_right(starts, ts) - 1
+        return i >= 0 and ts <= merged[i][1]
+    return inside
+
+
+LINK_DOWN = ("local", "router")   # seconds when this device couldn't even reach its router (or phone)
+
+
+def _ranges(intervals, ts_list):
+    """Index ranges of a sorted timestamp list that fall inside each (start, end) interval."""
+    return [(bisect.bisect_left(ts_list, a), bisect.bisect_right(ts_list, b)) for a, b in intervals]
+
+
+def _per_network(segs, ticks, events, targets, busy):
+    """The key figures separately for each network used (home Wi-Fi, phone hotspot, cable...)."""
+    if not segs:
+        return []
+    ts_list = [t[0] for t in ticks]
+    groups = {}
+    for x in segs:
+        g = groups.setdefault(x["key"], {"label": x["label"], "kind": x["kind"], "intervals": []})
+        g["intervals"].append((x["start"], x["end"]))
+    out = []
+    for g in groups.values():
+        iv = g["intervals"]
+        rows = [t for a, b in _ranges(iv, ts_list) for t in ticks[a:b]]
+        if not rows:
+            continue
+        inside = lambda ts: any(a <= ts < b for a, b in iv)  # noqa: E731
+        outs = [e for e in events if e["kind"] == "outage" and inside(e["start"])]
+        down = sum((e["end"] or e["start"]) - e["start"] for e in outs)
+        hours = len(rows) / 3600.0
+        in_busy = _interval_test(busy)
+        up = [t for t in rows if t[1] == "up" and not in_busy(t[0])]
+        ws = explain.window_stats(up, targets) if up else {}
+        out.append({
+            "label": g["label"], "kind": g["kind"], "seconds": len(rows), "times": len(iv),
+            "uptime": round(max(0.0, 100 * (1 - down / len(rows))), 2),
+            "outages": len(outs), "downtime": round(down, 1),
+            "blips": sum(1 for e in events if e["kind"] == "blip" and inside(e["start"])),
+            "slowdowns": sum(1 for e in events if e["kind"] in ("packet_loss", "high_latency", "jitter")
+                             and inside(e["start"])),
+            "link_drop_s_per_h": round(sum(1 for t in rows if t[1] in LINK_DOWN) / hours, 1) if hours else None,
+            "med": ws.get("med"), "jitter": ws.get("jitter"), "loss": ws.get("loss"), "gw_loss": ws.get("gw_loss"),
+        })
+    out.sort(key=lambda r: -r["seconds"])
+    return out
+
+
+def _per_access_point(wifi_rows, ticks, events, segs, min_seconds=1800):
+    """On your own Wi-Fi (not a phone hotspot, whose address changes each time), how each access point did.
+    A mesh unit or extender that is placed too far away shows up here as many more drops per hour."""
+    rows = [w for w in wifi_rows if w["connected"] and w["bssid"]]
+    if len(rows) < 2 or not ticks:
+        return []
+    wts = [w["ts"] for w in rows]
+    per = defaultdict(lambda: {"n": 0, "down": 0, "rssi": [], "band": None, "ssid": None})
+    for t in ticks:
+        i = bisect.bisect_right(wts, t[0]) - 1
+        if i < 0 or t[0] - wts[i] > 60:
+            continue
+        w = rows[i]
+        seg = networks.at(segs, t[0])
+        if seg and seg["kind"] == "hotspot":
+            continue
+        p = per[w["bssid"]]
+        p["n"] += 1
+        p["down"] += t[1] in LINK_DOWN
+    for w in rows:
+        if w["bssid"] in per and w["rssi"] is not None:
+            per[w["bssid"]]["rssi"].append(w["rssi"])
+            per[w["bssid"]]["band"] = w["band"]
+            per[w["bssid"]]["ssid"] = w["ssid"]
+    out = [{"bssid": b, "ssid": p["ssid"], "band": p["band"], "seconds": p["n"],
+            "rssi_med": round(median(p["rssi"]), 0) if p["rssi"] else None,
+            "link_drop_s_per_h": round(p["down"] / (p["n"] / 3600.0), 1)}
+           for b, p in per.items() if p["n"] >= min_seconds]
+    out.sort(key=lambda r: -r["seconds"])
+    return out if len(out) > 1 else []
 
 
 def _kpi(name, value, unit, verdict, help_text, digits=1):
@@ -286,11 +401,15 @@ def _uses(st, outages, blips, monitored, speed, call_mos):
 
 
 def _findings(st, outages, blips, events, dns, wifi_sum, speed, hourly, net, targets, monitored, asleep, span,
-              wifi, http, plan):
+              wifi, http, plan, net_rows=(), ap_rows=()):
     f = []
 
     def add(level, title, text, todo=""):
         f.append({"level": level, "title": title, "text": text, "todo": todo})
+
+    _network_findings(add, net_rows, ap_rows)
+    hot = [e for e in outages if e.get("net_kind") == "hotspot"]
+    outages = [e for e in outages if e.get("net_kind") != "hotspot"]
 
     # Outages by cause
     if outages:
@@ -308,6 +427,8 @@ def _findings(st, outages, blips, events, dns, wifi_sum, speed, hourly, net, tar
             parts.append(f"{prov} {'were' if prov > 1 else 'was'} at your internet provider")
         if unknown:
             parts.append(f"{unknown} could not be pinned down")
+        if hot:
+            parts.append(f"plus {len(hot)} while on the phone hotspot (counted separately)")
         text = (f"The internet was unreachable {len(outages)} time{'s' if len(outages) > 1 else ''}, "
                 f"{fmt_dur(total_down)} in total. " + ("Of these, " + ", ".join(parts) + ". " if parts else "")
                 + f"The longest lasted {fmt_dur((longest['end'] or time.time()) - longest['start'])} "
@@ -322,6 +443,9 @@ def _findings(st, outages, blips, events, dns, wifi_sum, speed, hourly, net, tar
                 "that your router stayed reachable.")
         else:
             add("bad", "Internet outages", text, explain.explanation(dict(longest))[1])
+    elif hot:
+        add("good", "No outages on your home connection",
+            f"All {len(hot)} drop(s) happened while this device was on the phone hotspot.")
     else:
         add("good", "No outages", f"The connection did not drop once in {fmt_dur(monitored)} of monitoring.")
 
@@ -461,7 +585,11 @@ def _findings(st, outages, blips, events, dns, wifi_sum, speed, hourly, net, tar
                 "especially on Wi-Fi.")
 
     # Public IP changes
-    ipc = [e for e in events if e["kind"] == "ip_change"]
+    # Switching to another network (e.g. the phone's hotspot) and back always changes the public address:
+    # those changes are expected and are not reconnects of your line.
+    switches = [e["start"] for e in events if e["kind"] == "network_change"]
+    ipc = [e for e in events if e["kind"] == "ip_change" and not (e.get("values") or {}).get("after_switch")
+           and not any(abs(e["start"] - t) <= 900 for t in switches)]
     if ipc:
         add("warn" if len(ipc) >= 2 else "info", f"Public IP address changed {len(ipc)} time(s)",
             "Your router reconnected to the provider and got a new address. Each reconnect interrupts the connection.",
@@ -500,6 +628,38 @@ def _findings(st, outages, blips, events, dns, wifi_sum, speed, hourly, net, tar
     return f
 
 
+def _network_findings(add, net_rows, ap_rows):
+    net_rows = [r for r in net_rows if r["seconds"] >= 300]   # ignore a few minutes on a neighbour network
+    if len(net_rows) > 1:
+        parts = [f"{r['label']} for {fmt_dur(r['seconds'])}" for r in net_rows]
+        add("info", f"This device used {len(net_rows)} networks",
+            "It was on " + networks.fmt_list(parts) + ". The \"Networks used\" table shows each one "
+            "separately, so the phone hotspot's mobile-data drops are not blamed on your home internet.")
+    # The same short drops on every network point at this computer's own Wi-Fi, not at any one router.
+    wl = [r for r in net_rows if r["kind"] in ("wifi", "hotspot") and r["seconds"] >= 1800
+          and r.get("link_drop_s_per_h") is not None]
+    if len(wl) >= 2 and all(r["link_drop_s_per_h"] >= 10 for r in wl):
+        add("warn", "This computer's Wi-Fi drops out on every network",
+            "It lost contact with the router for " + networks.fmt_list(
+                [f"{r['link_drop_s_per_h']:.0f} s per hour on {r['label']}" for r in wl])
+            + ". Because it happens on different networks, this computer's Wi-Fi adapter (or its power saving) "
+              "is a likely cause, not only the router.",
+            "Update the Wi-Fi driver from the laptop or chip maker's website. In Device Manager, open the Wi-Fi "
+            "adapter, and on Power Management untick \"Allow the computer to turn off this device to save power\". "
+            "In Power Options set Wireless Adapter Settings to Maximum Performance.")
+    if len(ap_rows) >= 2:
+        worst = max(ap_rows, key=lambda r: r["link_drop_s_per_h"])
+        best = min(ap_rows, key=lambda r: r["link_drop_s_per_h"])
+        if worst["link_drop_s_per_h"] >= max(2 * best["link_drop_s_per_h"], best["link_drop_s_per_h"] + 10):
+            sig = lambda r: f", signal {r['rssi_med']:.0f} dBm" if r.get("rssi_med") is not None else ""  # noqa
+            add("warn", "One Wi-Fi access point drops much more often",
+                f"Connected to access point {worst['bssid']} ({fmt_dur(worst['seconds'])}{sig(worst)}) this device "
+                f"lost the router for {worst['link_drop_s_per_h']:.0f} s per hour, against "
+                f"{best['link_drop_s_per_h']:.0f} s per hour on {best['bssid']} ({fmt_dur(best['seconds'])}{sig(best)}).",
+                "That is probably a mesh unit or extender that is too far away. Move it closer to the main router, "
+                "or connect this computer to the main router directly when you are near it.")
+
+
 def _score(uptime, outages, blips, st, dns, wifi_sum, monitored):
     score = 100.0
     if uptime is not None:
@@ -519,16 +679,20 @@ def _score(uptime, outages, blips, st, dns, wifi_sum, monitored):
     return max(0, round(score))
 
 
-def _headline(grade, outages, blips, st, findings, monitored, downtime):
+def _headline(grade, outages, blips, st, findings, monitored, downtime, hotspot_used=False):
     word = {"A": "Excellent", "B": "Good", "C": "Fair", "D": "Poor", "F": "Bad"}[grade]
     problems = [x for x in findings if x["level"] in ("bad", "warn")]
     if not outages and not problems:
         head = f"{word}: your connection was solid for the whole {fmt_dur(monitored)}."
     elif outages:
-        home = sum(1 for e in outages if e["cause"] in HOME_CAUSES)
-        prov = sum(1 for e in outages if e["cause"] in PROVIDER_CAUSES)
-        where = ("mostly inside your home" if home > prov else "mostly at your provider" if prov > home
+        home = sum(1 for e in outages if e["cause"] in HOME_CAUSES and e.get("net_kind") != "hotspot")
+        prov = sum(1 for e in outages if e["cause"] in PROVIDER_CAUSES and e.get("net_kind") != "hotspot")
+        hot = sum(1 for e in outages if e.get("net_kind") == "hotspot")
+        where = ("mostly inside your home" if home > max(prov, hot) else "mostly at your provider"
+                 if prov > max(home, hot) else "mostly on the phone hotspot" if hot > max(home, prov)
                  else "both at home and at your provider" if home else "")
+        if hotspot_used and hot and where != "mostly on the phone hotspot":
+            where += f" ({hot} on the phone hotspot)"
         head = (f"{word}: {len(outages)} outage{'s' if len(outages) > 1 else ''} ({fmt_dur(downtime)} offline)"
                 + (f", {where}." if where else "."))
     else:

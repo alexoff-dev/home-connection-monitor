@@ -297,17 +297,30 @@ def trace_hops(target="1.1.1.1", max_hops=8, timeout=1.0):
     return hops
 
 
+HOME_HOP_EXTRA_MS = 3.0   # a second box at home answers within this much of your own router
+
+
 def pick_path_targets(gateway, hops, pinger):
     """From the traced hops choose the 'modem' (a second private router) and the 'isp' edge router."""
     modem = isp = None
     double_nat = False
+    gw_rtt = None
     for _, ip in hops:
         if not ip or ip == gateway:
             continue
         if is_private(ip) and not ip.startswith("100."):
             if modem is None and not isp:
-                modem = ip
-                double_nat = True
+                # A private address right after your router is either a second box at home (modem/router:
+                # answers within a few ms of your router) or one of the provider's internal routers, which
+                # cable and some fibre providers number privately (noticeably further away). Only the first
+                # is a real "double NAT"; the second used to raise a false warning.
+                if gw_rtt is None and gateway:
+                    g = [x for x in (pinger.ping(gateway, 1.0) for _ in range(3)) if x is not None]
+                    gw_rtt = min(g) if g else 0.0
+                h = [x for x in (pinger.ping(ip, 1.0) for _ in range(3)) if x is not None]
+                if h and min(h) - (gw_rtt or 0.0) <= HOME_HOP_EXTRA_MS:
+                    modem = ip
+                    double_nat = True
             continue
         # First public (or carrier-grade NAT) hop: the provider's edge.
         replies = [pinger.ping(ip, 1.0) for _ in range(3)]
@@ -321,6 +334,7 @@ def pick_path_targets(gateway, hops, pinger):
 
 # --------------------------------------------------------------------------- speed test
 
+LOADED_PING_TIMEOUT = 2.0
 SPEED_DOWN = "https://speed.cloudflare.com/__down?bytes=%d"
 SPEED_UP = "https://speed.cloudflare.com/__up"
 
@@ -344,7 +358,7 @@ class SpeedTest:
 
     def _latency_sampler(self, stop, out):
         while not stop.is_set():
-            out.append(self.pinger.ping(self.ping_target, 2.0))
+            out.append(self.pinger.ping(self.ping_target, LOADED_PING_TIMEOUT))
             stop.wait(0.25)
 
     def _phase(self, name, worker):
@@ -392,9 +406,12 @@ class SpeedTest:
         else:
             mbps = total[0] * 8 / max(el, 0.1) / 1e6
         ok = [x for x in lat if x is not None]
+        # A ping that gets no answer within 2 s while the line is full is the worst case of bufferbloat, not a
+        # sample to skip: skipping them made a badly bloated line grade better than it is. Count them as 2 s.
+        loaded = sorted(x if x is not None else LOADED_PING_TIMEOUT * 1000 for x in lat)
         return {"mbps": round(mbps, 1) if total[0] else None, "bytes": total[0],
-                "loaded_ms": round(median(ok), 1) if ok else None,
-                "loaded_p95_ms": round(sorted(ok)[int(len(ok) * 0.95) - 1], 1) if len(ok) > 3 else None,
+                "loaded_ms": round(median(loaded), 1) if ok else None,
+                "loaded_p95_ms": round(loaded[int(len(loaded) * 0.95) - 1], 1) if len(loaded) > 3 and ok else None,
                 "loaded_loss": round(100 * (len(lat) - len(ok)) / len(lat), 1) if lat else None,
                 "errors": errors[:2]}
 

@@ -5,7 +5,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from . import explain, netinfo, probes
+from . import explain, netinfo, networks, probes, windows
 from .util import IS_MAC, eprint, jitter, median, percentile
 
 INTERNET_TARGETS = [("i1", "1.1.1.1", "Cloudflare"), ("i2", "8.8.8.8", "Google"), ("i3", "9.9.9.9", "Quad9")]
@@ -111,6 +111,13 @@ class Monitor:
         self.down_seconds = 0.0
         self.baseline = {}
         self.started = None
+        self.last_tick_wall = None
+        self.first_tick_ts = None   # uptime counts from the first measurement, not from pressing Start
+        self._win_cache = {}
+        self.segments = []          # the networks used in this session: [{start, end, kind, label, key, ...}]
+        self.net_refresh = threading.Event()
+        self.rebase_at = None       # tick count at which to re-learn the normal ping after a network switch
+        self.expect_ip_change_until = 0.0
         self.wifi_refresh = threading.Event()
         self.ip_check_at = 0
         self.last_status = "starting"
@@ -152,6 +159,8 @@ class Monitor:
                 self._end_degradation(kind, now)
             if self.dns_event:
                 self._end_dns_event(now)
+            if self.segments:
+                self.segments[-1]["end"] = now
             self.store.update_session_meta(self.sid, self._meta())
             self.store.end_session(self.sid, now)
             sid, self.sid = self.sid, None
@@ -164,7 +173,77 @@ class Monitor:
 
     def _meta(self):
         return {"net": self.net, "targets": self.targets, "ping_method": self.backend.ping_method,
-                "baseline": self.baseline}
+                "baseline": self.baseline, "segments": self.segments}
+
+    # ------------------------------------------------------------------ which network
+    def _net_tag(self):
+        seg = self.segments[-1] if self.segments else None
+        return {"net_kind": seg["kind"], "network": seg["label"]} if seg else {}
+
+    def _describe_net(self):
+        ssid = (self.wifi_now or {}).get("ssid") if self.net.get("iface_type") != "ethernet" else None
+        return networks.describe(self.net.get("gateway"), ssid, self.net.get("iface_type"))
+
+    def _begin_segment(self, ts):
+        d = self._describe_net()
+        if self.segments and self.segments[-1]["key"] == d["key"]:
+            return None
+        prev = self.segments[-1] if self.segments else None
+        if prev:
+            prev["end"] = ts
+        ssid = (self.wifi_now or {}).get("ssid") if d["kind"] != "ethernet" else None
+        seg = dict(d, start=ts, end=None, ssid=ssid, gateway=self.net.get("gateway"))
+        self.segments.append(seg)
+        self.net["net_kind"], self.net["connection"] = d["kind"], d["label"]
+        return prev
+
+    def _on_network_switch(self, ts):
+        """This device moved to another network (e.g. from home Wi-Fi to the phone's hotspot).
+
+        Everything learned about the old network is now wrong: the provider's router we were pinging, the
+        normal ping, open slowdowns. Start a new segment, forget those, and look up the new route."""
+        prev = self._begin_segment(ts)
+        if prev is None:
+            return
+        cur = self.segments[-1]
+        for kind in [k for k in self.degr if k != "weak_signal"]:
+            self._end_degradation(kind, ts)
+        self.degr_recent = {}
+        self.baseline = {}
+        self.rebase_at = self.total_ticks + 120
+        # The old provider hop and "modem" belong to the other network: stop testing them until rediscovered.
+        self.targets = {k: v for k, v in self.targets.items() if k not in ("modem", "isp")}
+        self.expect_ip_change_until = ts + 600
+        self.ip_check_at = time.time() + 15
+        ev = self._point_event("network_change", "info", "local", {
+            "what": "network", "from": prev["label"], "to": cur["label"], "kind_to": cur["kind"],
+            "gateway_from": prev.get("gateway"), "gateway_to": cur.get("gateway"),
+            "ssid_from": prev.get("ssid"), "ssid_to": cur.get("ssid"),
+            "iface_from": None, "iface_to": self.net.get("iface_type")}, ts)
+        self.store.update_session_meta(self.sid, self._meta())
+        threading.Thread(target=self._rediscover_path, args=(cur["key"],), name="rediscover", daemon=True).start()
+        return ev
+
+    def _rediscover_path(self, key):
+        gw = self.net.get("gateway")
+        try:
+            hops = self.backend.trace() if gw else []
+            path = self.backend.path_targets(gw, hops) if hops else {}
+        except Exception as e:  # noqa: BLE001
+            eprint("route discovery after network switch failed:", e)
+            return
+        with self.lock:
+            if not self.running or not self.segments or self.segments[-1]["key"] != key:
+                return
+            tg = dict(self.targets)
+            if path.get("modem"):
+                tg["modem"] = {"host": path["modem"], "role": "modem", "label": "Modem / 2nd router", "method": "ping"}
+            if path.get("isp"):
+                tg["isp"] = {"host": path["isp"], "role": "isp", "label": "Provider's router", "method": "ping"}
+            self.targets = tg
+            self.net["hops"] = hops
+            self.net["double_nat"] = path.get("double_nat", False)
+            self.store.update_session_meta(self.sid, self._meta())
 
     # ------------------------------------------------------------------ setup
     def _prepare_and_run(self):
@@ -231,6 +310,7 @@ class Monitor:
         net.update(self.backend.public_info() or {})
         self.ip_check_at = time.time() + 900
         net["connection"] = explain.connection_label(net)
+        self._begin_segment(self.started or time.time())
         if getattr(self, "auto_name", False):
             # e.g. "raspberrypi · Ethernet · 30 Nov 18:50" or "LAPTOP · Wi-Fi HomeNet · 30 Nov 18:50"
             self.store.rename_session(self.sid, f"{self.device} · {net['connection']} · "
@@ -239,7 +319,9 @@ class Monitor:
 
     # ------------------------------------------------------------------ ping loop
     def _probe(self, key):
-        t = self.targets[key]
+        t = self.targets.get(key)
+        if t is None:   # removed by a network switch while this second's pings were starting
+            return None
         if t.get("method") == "tcp":
             return self.backend.tcp_ping(t["host"], PING_TIMEOUT)
         return self.backend.ping(t["host"], PING_TIMEOUT)
@@ -294,6 +376,9 @@ class Monitor:
             if status != "up" and ts < self.wake_grace_until:
                 status = "waking"  # the network is still reconnecting after sleep: not an outage
             self.total_ticks += 1
+            if self.first_tick_ts is None:
+                self.first_tick_ts = ts
+            self.last_tick_wall = time.time()
             self.ticks.append((ts, status, has_ip, vals))
             self.store.add_tick(self.sid, ts, status, has_ip, vals)
             self.last_status = status
@@ -325,8 +410,8 @@ class Monitor:
                     self.down_ticks = []
             if self.total_ticks % 10 == 0:
                 self._check_degradation(ts)
-            if self.total_ticks == 120 or self.total_ticks % 600 == 0:
-                self._update_baseline()
+            if self.total_ticks == 120 or self.total_ticks % 600 == 0 or self.total_ticks == self.rebase_at:
+                self._update_baseline(since_switch=self.total_ticks == self.rebase_at)
 
     def _on_wake(self, last_ts, ts):
         """The clock jumped: this computer was asleep (or the program was frozen)."""
@@ -341,7 +426,7 @@ class Monitor:
         self.asleep_seconds += ts - gap_start
         self.wake_grace_until = ts + WAKE_GRACE
         ev = {"kind": "sleep", "severity": "info", "start": gap_start, "end": ts, "cause": "device_sleep",
-              "iface_type": self.net.get("iface_type")}
+              "iface_type": self.net.get("iface_type"), **self._net_tag()}
         ev["title"] = explain.title(ev)
         ev["id"] = self.store.add_event(self.sid, "sleep", "info", gap_start, ts, "device_sleep", ev["title"], {})
         self.events.append(ev)
@@ -353,7 +438,7 @@ class Monitor:
         cause = explain.root_cause(self.down_ticks)
         ev = {"kind": "outage", "severity": "critical", "start": self.down_start, "end": None,
               "cause": cause, "statuses": list(self.down_ticks), "wifi_before": self.pre_wifi,
-              "iface_type": self.net.get("iface_type")}
+              "iface_type": self.net.get("iface_type"), **self._net_tag()}
         ev["title"] = explain.title(ev)
         ev["id"] = self.store.add_event(self.sid, "outage", "critical", ev["start"], None, cause, ev["title"],
                                         self._event_detail(ev))
@@ -362,7 +447,8 @@ class Monitor:
 
     def _event_detail(self, ev):
         return {k: ev.get(k) for k in ("statuses", "wifi_before", "wifi_after", "iface_type", "ip_before",
-                                        "ip_after", "context", "values", "where") if ev.get(k) is not None}
+                                        "ip_after", "context", "values", "where", "net_kind", "network")
+                if ev.get(k) is not None}
 
     def _finish_outage(self, end_ts):
         ev = self.outage
@@ -384,7 +470,7 @@ class Monitor:
     def _record_blip(self, ts):
         cause = explain.root_cause(self.down_ticks)
         ev = {"kind": "blip", "severity": "info", "start": self.down_start, "end": ts, "cause": cause,
-              "statuses": list(self.down_ticks), "iface_type": self.net.get("iface_type")}
+              "statuses": list(self.down_ticks), "iface_type": self.net.get("iface_type"), **self._net_tag()}
         ev["title"] = explain.title(ev)
         ev["id"] = self.store.add_event(self.sid, "blip", "info", ev["start"], ts, cause, ev["title"],
                                         self._event_detail(ev))
@@ -393,7 +479,7 @@ class Monitor:
     def _point_event(self, kind, severity, cause, values, ts=None):
         ts = ts or time.time()
         ev = {"kind": kind, "severity": severity, "start": ts, "end": ts, "cause": cause, "values": values,
-              "iface_type": self.net.get("iface_type")}
+              "iface_type": self.net.get("iface_type"), **self._net_tag()}
         ev["title"] = explain.title(ev)
         ev["id"] = self.store.add_event(self.sid, kind, severity, ts, ts, cause, ev["title"],
                                         self._event_detail(ev))
@@ -401,8 +487,9 @@ class Monitor:
         return ev
 
     # ------------------------------------------------------------------ degradation
-    def _update_baseline(self):
-        rows = [t for t in self.ticks if t[1] == "up"]
+    def _update_baseline(self, since_switch=False):
+        start = self.segments[-1]["start"] if self.segments else 0
+        rows = [t for t in self.ticks if t[1] == "up" and t[0] >= start]
         best = [min(x for x in (t[3].get(k) for k, _, _ in INTERNET_TARGETS) if x is not None)
                 for t in rows if any(t[3].get(k) is not None for k, _, _ in INTERNET_TARGETS)]
         gw = [t[3].get("gw") for t in rows if t[3].get("gw") is not None]
@@ -456,7 +543,7 @@ class Monitor:
                     self.degr[kind] = ev
                     continue
                 ev = {"kind": kind, "severity": "warning", "start": rows[0][0], "end": None, "cause": where,
-                      "where": where, "values": dict(st), "iface_type": self.net.get("iface_type"), "good_checks": 0}
+                      "where": where, "values": dict(st), "iface_type": self.net.get("iface_type"), **self._net_tag(), "good_checks": 0}
                 self._accumulate(ev, st, first=True)
                 ev["title"] = explain.title(ev)
                 ev["id"] = self.store.add_event(self.sid, kind, "warning", ev["start"], None, where, ev["title"],
@@ -563,7 +650,7 @@ class Monitor:
                 ev = {"kind": "dns", "severity": "critical", "start": ts - 5, "end": None,
                       "cause": "dns_system" if pub_ok else "dns_all",
                       "values": {"servers": [r[0] for r in sys_res], "public_ok": pub_ok},
-                      "iface_type": self.net.get("iface_type")}
+                      "iface_type": self.net.get("iface_type"), **self._net_tag()}
                 ev["title"] = explain.title(ev)
                 ev["id"] = self.store.add_event(self.sid, "dns", "critical", ev["start"], None, ev["cause"],
                                                 ev["title"], self._event_detail(ev))
@@ -619,7 +706,11 @@ class Monitor:
             self.wifi_now = w
             self.store.add_wifi(self.sid, ts, w)
             self.wifi_hist.append((ts, w))
-            if prev.get("connected") and w.get("connected"):
+            if w.get("connected") and w.get("ssid") and prev.get("ssid") and w["ssid"] != prev["ssid"]:
+                # Another Wi-Fi network (e.g. the phone's hotspot): look up the new router address right away,
+                # the network loop then records the switch. Not an access-point "roam".
+                self.net_refresh.set()
+            elif prev.get("connected") and w.get("connected"):
                 if prev.get("bssid") and w.get("bssid") and prev["bssid"] != w["bssid"]:
                     self._point_event("roam", "info", "wifi",
                                       {"from": prev.get("bssid"), "to": w.get("bssid"),
@@ -635,7 +726,7 @@ class Monitor:
                 self.weak_streak += 1
                 if ev is None and self.weak_streak >= 2:
                     ev = {"kind": "weak_signal", "severity": "warning", "start": ts, "end": None, "cause": "wifi",
-                          "values": {"rssi": rssi, "min_rssi": rssi}, "iface_type": "wifi"}
+                          "values": {"rssi": rssi, "min_rssi": rssi}, "iface_type": "wifi", **self._net_tag()}
                     ev["title"] = explain.title(ev)
                     ev["id"] = self.store.add_event(self.sid, "weak_signal", "warning", ts, None, "wifi",
                                                     ev["title"], self._event_detail(ev))
@@ -651,26 +742,28 @@ class Monitor:
     # ------------------------------------------------------------------ network changes
     def _net_loop(self):
         stop = self._stop
-        while not stop.wait(15):
+        while not stop.is_set():
+            self.net_refresh.wait(15)
+            self.net_refresh.clear()
+            if stop.is_set():
+                return
             n = self.backend.netinfo()
             with self.lock:
                 if not self.running:
                     return
                 old = self.net
-                if n.get("gateway") and old.get("gateway") and n["gateway"] != old["gateway"]:
-                    self._point_event("network_change", "warning", "local",
-                                      {"what": "gateway", "from": old["gateway"], "to": n["gateway"]})
-                    if "gw" in self.targets:
-                        self.targets["gw"]["host"] = n["gateway"]
-                if n.get("iface") and old.get("iface") and n["iface"] != old["iface"]:
-                    self._point_event("network_change", "info", "local",
-                                      {"what": "interface", "from": old.get("iface_type"),
-                                       "to": n.get("iface_type")})
+                gw_changed = bool(n.get("gateway") and old.get("gateway") and n["gateway"] != old["gateway"])
+                if gw_changed and "gw" in self.targets:
+                    tg = dict(self.targets)
+                    tg["gw"] = dict(tg["gw"], host=n["gateway"])
+                    self.targets = tg
                 if n.get("dns_servers") and old.get("dns_unreachable"):
                     n["dns_servers"] = [x for x in n["dns_servers"] if x not in old["dns_unreachable"]]
                 for k in ("gateway", "iface", "iface_type", "iface_desc", "local_ip", "dns_servers"):
                     if n.get(k):
                         old[k] = n[k]
+                if self._describe_net()["key"] != (self.segments[-1]["key"] if self.segments else None):
+                    self._on_network_switch(time.time())
 
     def _public_loop(self):
         stop = self._stop
@@ -686,8 +779,13 @@ class Monitor:
                 old = self.net.get("public_ip")
                 if old and ip != old:
                     linked = getattr(self, "ip_check_event", None)
-                    self._point_event("ip_change", "warning", "isp", {"from": old, "to": ip,
-                                      "after_outage": bool(linked)})
+                    switched = time.time() < self.expect_ip_change_until
+                    # Moving to another network (e.g. the phone's hotspot) always changes the public address:
+                    # that is expected, not a sign of an unstable line.
+                    self._point_event("ip_change", "info" if switched else "warning", "isp",
+                                      {"from": old, "to": ip, "after_outage": bool(linked) and not switched,
+                                       "after_switch": switched})
+                    self.expect_ip_change_until = 0
                     if linked:
                         linked.setdefault("context", []).append("ip_changed")
                         self.store.update_event(linked["id"], detail=self._event_detail(linked))
@@ -711,6 +809,8 @@ class Monitor:
                 r = self.backend.speedtest(progress)
                 r["started"] = started
                 r["ts"] = time.time()
+                if r.get("down_mbps") is None and r.get("up_mbps") is None:
+                    r["error"] = explain.speed_error("; ".join(r.get("errors") or []))
                 self.speed["last"] = r
                 if self.sid:
                     self.store.add_speedtest(self.sid, r["ts"], r)
@@ -719,7 +819,7 @@ class Monitor:
                                             "end": r["ts"], "cause": None, "values": r,
                                             "title": explain.title({"kind": "speedtest", "values": r})})
             except Exception as e:  # noqa: BLE001
-                self.speed["last"] = {"error": str(e), "ts": time.time()}
+                self.speed["last"] = {"error": explain.speed_error(str(e)), "raw_error": str(e), "ts": time.time()}
             finally:
                 self.speed["running"] = False
                 self.speed_quiet_until = time.time() + 30  # the next 30 s window still holds speed-test seconds
@@ -728,7 +828,7 @@ class Monitor:
         return True
 
     # ------------------------------------------------------------------ live view
-    def live(self):
+    def live(self, window=3600):
         with self.lock:
             now = time.time()
             ticks = list(self.ticks)
@@ -751,23 +851,20 @@ class Monitor:
             out["dns_last"] = [{"server": r[0], "role": r[1], "ms": r[2], "result": r[3]} for r in last_dns]
             out["http_last"] = self.http_hist[-1][1] if self.http_hist else None
             elapsed = (now - self.started - self.asleep_seconds) if self.started and self.running else 0
+            # Uptime is measured from the first measurement: the 5-20 s spent finding the router and the route
+            # at the start were counted as "online" time before, which flattered short sessions.
+            measured = (now - self.first_tick_ts - self.asleep_seconds) if self.first_tick_ts and self.running else 0
             down = self.down_seconds + ((now - self.outage["start"]) if self.outage else 0)
             outages = [e for e in self.events if e["kind"] == "outage"]
             out["totals"] = {
                 "elapsed": elapsed,
-                "uptime_pct": round(100 * (1 - down / elapsed), 2) if elapsed > 5 else None,
+                "uptime_pct": round(max(0.0, 100 * (1 - down / measured)), 2) if measured > 5 else None,
                 "downtime": round(down, 1),
                 "outages": len(outages),
                 "blips": sum(1 for e in self.events if e["kind"] == "blip"),
                 "asleep": round(self.asleep_seconds),
                 "issues": sum(1 for e in self.events if e["severity"] in ("warning", "critical")),
             }
-            out["series"] = [
-                [round(t[0], 1), t[1], t[3].get("gw"),
-                 explain.best_internet(t[3]), explain.internet_loss_frac(t[3])]
-                for t in ticks[-900:]
-            ]
-            out["series_hour"] = self._hour_series(ticks, now)
             out["wifi_series"] = [[round(ts, 1), w.get("rssi"), w.get("tx_rate")] for ts, w in list(self.wifi_hist)[-180:]]
             out["baseline"] = self.baseline
             out["health"] = explain.health(out["kpi"]["last_5min"], out["current"].get("level"))
@@ -781,6 +878,10 @@ class Monitor:
             }
             out["timeline"] = self._timeline(now)
             out["events"], out["event_counts"] = self._events_for_live()
+            if self.running and self.sid and ticks:
+                out["window"] = windows.summary(self, ticks, now, window)
+                if window and window <= 300 and out["current"].get("level") == "bad":
+                    out["window"]["health"] = explain.health(out["window"]["stats"], "bad")
             return out
 
     MAX_LIVE_EVENTS = 400
@@ -800,22 +901,6 @@ class Monitor:
             pinned |= {id(e) for e in rest[-room:]}
             keep = [e for e in evs if id(e) in pinned]
         return [explain.event_view(e) for e in keep][::-1], counts
-
-    @staticmethod
-    def _hour_series(ticks, now, bucket=10):
-        """The last hour in 10-second steps (median ping per step; a step is 'down' if any second was down)."""
-        groups = collections.OrderedDict()
-        for t in ticks:
-            if t[0] >= now - 3600:
-                groups.setdefault(int(t[0] // bucket) * bucket, []).append(t)
-        out = []
-        for ts, rows in groups.items():
-            gw = [t[3].get("gw") for t in rows if t[3].get("gw") is not None]
-            inet = [x for x in (explain.best_internet(t[3]) for t in rows) if x is not None]
-            down = any(t[1] not in ("up", "waking") for t in rows)
-            out.append([ts, "down" if down else "up", round(median(gw), 1) if gw else None,
-                        round(median(inet), 1) if inet else None])
-        return out
 
     def _timeline(self, now):
         """Per-minute summary of the whole session for the scrollable outage timeline (cached 10 s)."""
