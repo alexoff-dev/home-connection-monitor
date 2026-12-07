@@ -5,7 +5,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from . import explain, netinfo, networks, probes, windows
+from . import VERSION, explain, netinfo, networks, probes, windows
 from .util import IS_MAC, eprint, jitter, median, percentile
 
 INTERNET_TARGETS = [("i1", "1.1.1.1", "Cloudflare"), ("i2", "8.8.8.8", "Google"), ("i3", "9.9.9.9", "Quad9")]
@@ -833,6 +833,7 @@ class Monitor:
             now = time.time()
             ticks = list(self.ticks)
             out = {
+                "version": VERSION,
                 "running": self.running, "preparing": self.preparing, "now": now, "device": self.device,
                 "session": None, "network": dict(self.net), "targets": self.targets,
                 "ping_method": self.backend.ping_method, "speed": self.speed, "wifi": self.wifi_now,
