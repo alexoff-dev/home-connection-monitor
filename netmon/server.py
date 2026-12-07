@@ -285,7 +285,22 @@ def start_scheduler(mon, store, stop_event):
     return t
 
 
+class _Server(ThreadingHTTPServer):
+    """On Windows, the usual "reuse address" option lets a second copy of the program open the same port while
+    the first is still running. The browser then keeps talking to the old copy (for example after an update),
+    which shows the new page with the old program's data. Claim the port exclusively so a second copy fails
+    with a clear message instead."""
+    if os.name == "nt":
+        allow_reuse_address = False
+
+        def server_bind(self):
+            import socket
+            if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            super().server_bind()
+
+
 def serve(mon, store, host="0.0.0.0", port=8765, token=None):
-    httpd = ThreadingHTTPServer((host, port), make_handler(mon, store, token))
+    httpd = _Server((host, port), make_handler(mon, store, token))
     httpd.daemon_threads = True
     return httpd

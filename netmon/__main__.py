@@ -92,7 +92,9 @@ def main(argv=None):
     try:
         httpd = serve(mon, store, a.host, a.port, a.token)
     except OSError as e:
-        print(f"Cannot listen on port {a.port}: {e}. Is it already running? Try --port 8766.")
+        print(f"Cannot listen on port {a.port}: {e}.")
+        print("The monitor is probably already running in another window (maybe an older version).")
+        print("Close that window first (or end python.exe in Task Manager), then start this again.")
         return 1
     stop_event = threading.Event()
     start_scheduler(mon, store, stop_event)

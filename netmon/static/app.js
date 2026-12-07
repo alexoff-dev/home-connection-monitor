@@ -1,6 +1,7 @@
 /* Dashboard logic. Polls /api/live every second while visible. */
 (function () {
   'use strict';
+  const APP_VERSION = '1.1.0';   // keep in step with netmon/__init__.py VERSION
   const { esc, css, chart, legend, eventItem, dur, dt, kpiTile, verdictOf, hhmm } = window.NM;
   let incFilter = 'problems', incArea = 'all', incGroup = true, win = 3600;
   const openGroups = new Set();
@@ -57,7 +58,13 @@
       $('run-name').textContent = d.session.name;
       $('run-time').textContent = 'Running for ' + dur(d.now - d.session.started) + ' · since ' + dt(d.session.started);
     }
-    const c = d.current || {};
+    let c = d.current || {};
+    if (d.version !== APP_VERSION) {
+      // The page was updated but the program answering it is an older copy still running in the background.
+      c = { level: 'warn', headline: 'Please restart the monitor to finish the update',
+        detail: 'This page is the new version, but the monitor program answering it is an older copy (' + (d.version || 'before 1.1') + ') that is still running, so some figures stay empty.',
+        todo: 'Close every Connection Monitor window (or end python.exe in Task Manager), then double-click start-windows.bat again.', links: c.links };
+    }
     $('banner').className = 'banner ' + (c.level || 'idle');
     $('b-head').textContent = c.headline || '';
     $('b-detail').textContent = c.detail || '';
